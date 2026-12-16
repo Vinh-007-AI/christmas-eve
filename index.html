@@ -1,0 +1,1321 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Christmas Eve 🎄</title>
+
+  <!-- Thẻ hiển thị ảnh & mô tả đẹp khi gửi link qua Zalo / Instagram / Messenger -->
+  <meta property="og:title" content="Christmas Eve 🎄" />
+  <meta property="og:description" content="Chạm để thắp sáng 88 ngọn đèn, ngắm tuyết rơi và nghe hộp nhạc Giáng sinh." />
+  <meta property="og:type" content="website" />
+  <!-- Sau khi deploy, bạn có thể chụp 1 ảnh màn hình đặt tên preview.png để cùng thư mục và bỏ comment dòng dưới -->
+  <!-- <meta property="og:image" content="https://ten-mien-cua-ban.vercel.app/preview.png" /> -->
+
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      width: 100%; height: 100%;
+      background: #050507;
+      color: #e8e2d5;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #stage {
+      position: relative;
+      width: min(100vw, 100vh);
+      height: min(100vw, 100vh);
+      background: #020204;
+      box-shadow: 0 0 60px rgba(0, 0, 0, 0.9);
+      user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border-radius: 4px;
+    }
+    /* Nút chạm mở đầu (bắt buộc để Zalo/Instagram trên iOS & Android cho phép phát âm thanh) */
+    #overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: rgba(4, 5, 10, 0.55);
+      backdrop-filter: blur(2px);
+      cursor: pointer;
+      transition: opacity 0.6s ease;
+      z-index: 10;
+    }
+    #overlay.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .play-btn {
+      width: 68px;
+      height: 68px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.14);
+      border: 1.5px solid rgba(255, 230, 170, 0.6);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 25px rgba(255, 190, 90, 0.25);
+      transition: transform 0.2s ease;
+    }
+    #overlay:active .play-btn { transform: scale(0.92); }
+    .play-triangle {
+      width: 0; height: 0;
+      margin-left: 5px;
+      border-top: 13px solid transparent;
+      border-bottom: 13px solid transparent;
+      border-left: 22px solid #fff3d6;
+    }
+    .hint {
+      margin-top: 14px;
+      font-size: 13px;
+      letter-spacing: 0.6px;
+      color: rgba(255, 240, 210, 0.85);
+      text-shadow: 0 1px 6px rgba(0,0,0,0.9);
+    }
+    /* Nút điều khiển nhỏ góc dưới phải sau khi đã phát */
+    #controls {
+      position: absolute;
+      right: 10px;
+      bottom: 10px;
+      display: flex;
+      gap: 8px;
+      opacity: 0;
+      transition: opacity 0.4s;
+      z-index: 5;
+    }
+    #controls.visible { opacity: 0.75; }
+    #controls:hover { opacity: 1; }
+    .mini-btn {
+      background: rgba(10, 12, 18, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      color: #f3ead8;
+      font-size: 11px;
+      padding: 5px 9px;
+      border-radius: 14px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="glcanvas"></canvas>
+    <div id="overlay">
+      <div class="play-btn"><div class="play-triangle"></div></div>
+      <div class="hint">Chạm để mở thiệp &amp; bật nhạc 🎄</div>
+    </div>
+    <div id="controls">
+      <button class="mini-btn" id="btnMute">🔊 Âm thanh</button>
+      <button class="mini-btn" id="btnReplay">↺ Phát lại</button>
+    </div>
+  </div>
+
+<script>
+(() => {
+  "use strict";
+
+  // =========================================================================
+  // 1. CẤU HÌNH CHUNG & HÀM TOÁN HỌC CƠ BẢN (Tương đương NumPy trong Python)
+  // =========================================================================
+  const W = 256; // Độ phân giải nội bộ của cảnh (siêu nhẹ, render < 1ms)
+  const H = 256;
+  const LW = 64; // Độ phân giải bản đồ ánh sáng mềm (Lightmap)
+  const LH = 64;
+  const NB = 88; // Tổng số bóng đèn đúng như video: 88 bóng
+
+  const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smoothstep = (e0, e1, x) => {
+    const t = clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  const hash01 = (n) => {
+    const x = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+    return x - Math.floor(x);
+  };
+  const hash2 = (x, y) => {
+    const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
+    return n - Math.floor(n);
+  };
+  const vnoise = (x, y) => {
+    const ix = Math.floor(x), iy = Math.floor(y);
+    const fx = x - ix, fy = y - iy;
+    const ux = fx * fx * (3 - 2 * fx);
+    const uy = fy * fy * (3 - 2 * fy);
+    const a = hash2(ix, iy), b = hash2(ix + 1, iy);
+    const c = hash2(ix, iy + 1), d = hash2(ix + 1, iy + 1);
+    return lerp(lerp(a, b, ux), lerp(c, d, ux), uy);
+  };
+
+  // =========================================================================
+  // 2. ÂM NHẠC & ĐỒNG BỘ DÒNG THỜI GIAN (Chuyển thể từ music.py)
+  // =========================================================================
+  const NOTE_FREQ = {
+    C4: 261.63, D4: 293.66, E4: 329.63, F4: 349.23, G4: 392.00, A4: 440.00, B4: 493.88,
+    C5: 523.25, D5: 587.33, E5: 659.25, F5: 698.46, G5: 783.99, A5: 880.00
+  };
+
+  // Giai điệu Silent Night (Đêm Thánh Vô Cùng)
+  // VERSE: Chạy 88 bóng đèn từ lò sưởi lên đỉnh cây thông
+  const VERSE_STR =
+    "G4:1.5 A4:0.5 G4:1 E4:3 | G4:1.5 A4:0.5 G4:1 E4:3 | " +
+    "D5:2 D5:1 B4:3 | C5:2 C5:1 G4:3 | " +
+    "A4:2 A4:1 C5:1.5 B4:0.5 A4:1 | G4:1.5 A4:0.5 G4:1 E4:3 | " +
+    "A4:2 A4:1 C5:1.5 B4:0.5 A4:1 | G4:1.5 A4:0.5 G4:1 E4:3 | " +
+    "D5:2 D5:1 F5:1.5 D5:0.5 B4:1 | C5:3";
+
+  // CHORUS / PHẦN 2: Vang lên ấm áp khi Ngôi sao & Lò sưởi bùng cháy
+  const CHORUS_STR =
+    "E5:3 | C5:1.5 G4:0.5 E4:1 | G4:1.5 F4:0.5 D4:1 | C4:3 | " +
+    "G4:1.5 A4:0.5 G4:1 E4:3 | G4:1.5 A4:0.5 G4:1 E4:3 | " +
+    "D5:2 D5:1 B4:3 | C5:2 C5:1 G4:3 | " +
+    "A4:2 A4:1 C5:1.5 B4:0.5 A4:1 | G4:1.5 A4:0.5 G4:1 E4:3 | " +
+    "D5:2 D5:1 F5:1.5 D5:0.5 B4:1 | C5:3 | E5:3 | C5:6";
+
+  const BEAT_SEC = 0.36;
+  const T0 = 1.2;        // Nghỉ 1.2s đầu trong bóng tối ngắm tuyết rơi trước khi nốt đầu vang lên
+  const SLOW_FROM = 44;  // Chậm dần từ phách 44 để tạo hồi hộp trước khi chạm đỉnh cây thông
+  const SLOW = 0.009;
+
+  function whenBeat(beat) {
+    const over = Math.max(beat - SLOW_FROM, 0.0);
+    return T0 + BEAT_SEC * (beat + SLOW * over * over);
+  }
+
+  function parseMelody() {
+    const out = [];
+    let beat = 0;
+    const parts = [["verse", VERSE_STR], ["chorus", CHORUS_STR]];
+    for (const [part, tune] of parts) {
+      const tokens = tune.replace(/\|/g, " ").trim().split(/\s+/);
+      for (const tok of tokens) {
+        const [name, lenStr] = tok.split(":");
+        const len = parseFloat(lenStr);
+        out.push({ t: whenBeat(beat), dur: len, name, part, played: false });
+        beat += len;
+      }
+    }
+    const verseNotes = out.filter(n => n.part === "verse");
+    const lastVerse = verseNotes[verseNotes.length - 1];
+    const T_STAR = lastVerse.t + lastVerse.dur * BEAT_SEC * 0.45;
+    const T_END = out[out.length - 1].t + 4.0;
+    return { notes: out, verseNotes, T_STAR, T_END };
+  }
+
+  const MELODY = parseMelody();
+
+  // Mô phỏng hàm run(notes, t) trong livingroom.py (Ảnh 2)
+  function computeRunner(t) {
+    const vn = MELODY.verseNotes;
+    if (t < vn[0].t) return 0;
+    let totalBeats = 0;
+    for (const n of vn) totalBeats += n.dur;
+
+    let cum = 0;
+    for (let i = 0; i < vn.length; i++) {
+      const curT = vn[i].t;
+      const nextT = i + 1 < vn.length ? vn[i + 1].t : MELODY.T_STAR;
+      if (t < nextT) {
+        const span = Math.max(0.01, nextT - curT);
+        const x = clamp((t - curT) / (0.65 * span), 0, 1);
+        const eased = 1 - (1 - x) * (1 - x);
+        const progressBeats = cum + vn[i].dur * eased;
+        return clamp((progressBeats / totalBeats) * NB, 0, NB);
+      }
+      cum += vn[i].dur;
+    }
+    return NB;
+  }
+
+  // Cường độ lửa (Ảnh 3 dòng 55-57)
+  function computeFireLevel(t) {
+    if (t < MELODY.T_STAR + 0.25) return 0;
+    const up = clamp((t - MELODY.T_STAR - 0.25) / 1.1, 0, 1);
+    const s = up * up * (3 - 2 * up);
+    const roar = 1.0 + 0.35 * Math.exp(-Math.max(t - MELODY.T_STAR - 1.1, 0) / 1.5);
+    return s * roar;
+  }
+
+  // =========================================================================
+  // 3. BỘ TỔNG HỢP ÂM THANH WEB AUDIO API (Hộp nhạc tine() + Tiếng lửa)
+  // =========================================================================
+  let audioCtx = null;
+  let masterGain = null;
+  let fireNoiseGain = null;
+  let isMuted = false;
+
+  function initAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AC();
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = isMuted ? 0 : 0.7;
+      masterGain.connect(audioCtx.destination);
+
+      // Tạo tiếng lửa cháy lách tách bằng Brown/Pink noise lọc dải tần
+      const bufSize = audioCtx.sampleRate * 2;
+      const noiseBuf = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      let lastOut = 0;
+      for (let i = 0; i < bufSize; i++) {
+        const white = Math.random() * 2 - 1;
+        // Tiếng ù ấm + tiếng nổ lách tách ngẫu nhiên
+        lastOut = (lastOut + 0.04 * white) / 1.04;
+        const crackle = Math.random() < 0.0018 ? (Math.random() * 2 - 1) * 0.9 : 0;
+        data[i] = lastOut * 2.8 + crackle;
+      }
+      const noiseSrc = audioCtx.createBufferSource();
+      noiseSrc.buffer = noiseBuf;
+      noiseSrc.loop = true;
+
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.value = 950;
+
+      fireNoiseGain = audioCtx.createGain();
+      fireNoiseGain.gain.value = 0;
+
+      noiseSrc.connect(filter);
+      filter.connect(fireNoiseGain);
+      fireNoiseGain.connect(masterGain);
+      noiseSrc.start();
+    }
+    if (audioCtx.state === "suspended") audioCtx.resume();
+  }
+
+  // Mô phỏng hàm tine(f, rng) trong music.py (Ảnh 3)
+  function playTine(freq) {
+    if (!audioCtx || isMuted) return;
+    const now = audioCtx.currentTime;
+    const ring = 1.25 * Math.pow(523.0 / freq, 0.45);
+
+    const noteGain = audioCtx.createGain();
+    noteGain.gain.setValueAtTime(0.24, now);
+    noteGain.connect(masterGain);
+
+    const partials = [
+      { f: freq, amp: 1.0, dec: ring },
+      { f: freq * 1.0022, amp: 0.22, dec: ring },
+      { f: freq * 2.0, amp: 0.38, dec: ring * 0.40 },
+      { f: freq * 3.01, amp: 0.14, dec: ring * 0.22 },
+      { f: freq * 5.4, amp: 0.18, dec: 0.045 } // Tiếng "tách" gảy răng thép hộp nhạc
+    ];
+
+    for (const p of partials) {
+      const osc = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(p.f, now);
+
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(p.amp, now + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + p.dec * 2.2);
+
+      osc.connect(g);
+      g.connect(noteGain);
+      osc.start(now);
+      osc.stop(now + p.dec * 2.3);
+    }
+  }
+
+  // =========================================================================
+  // 4. DỰNG CẢNH PHÒNG KHÁCH 3D -> 2D THUẦN CODE (Bake 1 lần lúc khởi động)
+  // =========================================================================
+  // Buffer 256x256: Albedo (Màu gốc), Meta (Loại vật liệu, độ bóng gỗ, ánh trăng, độ hắt lửa)
+  const albedoBuf = new Uint8Array(W * H * 4);
+  const metaBuf   = new Uint8Array(W * H * 4);
+  const overlayBuf = new Uint8Array(W * H * 4);
+  const overlay32  = new Uint32Array(overlayBuf.buffer);
+  const lightBuf   = new Uint8Array(LW * LH * 4);
+
+  // Mặt nạ lưu vùng cửa sổ để tuyết chỉ rơi bên ngoài cửa sổ
+  const windowMask = new Uint8Array(W * H);
+
+  // Camera & Phép chiếu 3D (giống góc nhìn trong 5 bức ảnh)
+  const CAM = { x: 0.10, y: 1.08, z: -2.55 };
+  function project3D(wx, wy, wz) {
+    const dx = wx - CAM.x;
+    const dy = wy - CAM.y;
+    const dz = wz - CAM.z;
+    if (dz <= 0.1) return null;
+    const fov = 1.18;
+    const sx = (0.5 + (dx / dz) * fov * 0.5) * W;
+    const sy = (0.5 - (dy / dz) * fov * 0.5) * H;
+    return [sx, sy, dz];
+  }
+
+  function setPixel(buf, x, y, r, g, b, a = 255) {
+    const ix = x | 0, iy = y | 0;
+    if (ix < 0 || ix >= W || iy < 0 || iy >= H) return;
+    const i = (iy * W + ix) * 4;
+    buf[i] = clamp(r, 0, 255);
+    buf[i + 1] = clamp(g, 0, 255);
+    buf[i + 2] = clamp(b, 0, 255);
+    buf[i + 3] = clamp(a, 0, 255);
+  }
+
+  function drawCircle(buf, cx, cy, rad, r, g, b, metaArr = null) {
+    const x0 = Math.floor(cx - rad), x1 = Math.ceil(cx + rad);
+    const y0 = Math.floor(cy - rad), y1 = Math.ceil(cy + rad);
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        if (x < 0 || x >= W || y < 0 || y >= H) continue;
+        if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= rad * rad) {
+          setPixel(buf, x, y, r, g, b, 255);
+          if (metaArr) setPixel(metaBuf, x, y, metaArr[0], metaArr[1], metaArr[2], metaArr[3]);
+        }
+      }
+    }
+  }
+
+  function drawEllipse(buf, cx, cy, rx, ry, r, g, b, metaArr = null, fn = null) {
+    const x0 = Math.floor(cx - rx), x1 = Math.ceil(cx + rx);
+    const y0 = Math.floor(cy - ry), y1 = Math.ceil(cy + ry);
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        if (x < 0 || x >= W || y < 0 || y >= H) continue;
+        const nx = (x - cx) / rx, ny = (y - cy) / ry;
+        if (nx * nx + ny * ny <= 1.0) {
+          if (fn) {
+            const col = fn(x, y, nx, ny);
+            if (!col) continue;
+            setPixel(buf, x, y, col[0], col[1], col[2], 255);
+          } else {
+            setPixel(buf, x, y, r, g, b, 255);
+          }
+          if (metaArr) setPixel(metaBuf, x, y, metaArr[0], metaArr[1], metaArr[2], metaArr[3]);
+        }
+      }
+    }
+  }
+
+  function drawRect(buf, x0, y0, w, h, r, g, b, metaArr = null) {
+    for (let y = y0 | 0; y < ((y0 + h) | 0); y++) {
+      for (let x = x0 | 0; x < ((x0 + w) | 0); x++) {
+        if (x < 0 || x >= W || y < 0 || y >= H) continue;
+        setPixel(buf, x, y, r, g, b, 255);
+        if (metaArr) setPixel(metaBuf, x, y, metaArr[0], metaArr[1], metaArr[2], metaArr[3]);
+      }
+    }
+  }
+
+  // Vị trí 3D của tâm lò sưởi & ngôi sao
+  const FIRE_3D = { x: -1.32, y: 0.38, z: 0.72 };
+  const FIRE_SCREEN = project3D(FIRE_3D.x, FIRE_3D.y, FIRE_3D.z);
+  const TREE_TOP_3D = { x: -0.25, y: 1.76, z: 1.55 };
+  const STAR_SCREEN = project3D(TREE_TOP_3D.x, TREE_TOP_3D.y, TREE_TOP_3D.z);
+
+  // Tạo tọa độ 88 bóng đèn: 20 bóng trên dây thông lò sưởi -> 68 bóng xoắn ốc lên cây thông
+  const BULBS = [];
+  const BULB_COLORS = [
+    [255, 65, 55],   // Đỏ
+    [255, 205, 60],  // Vàng ấm
+    [70, 235, 110],  // Xanh lá
+    [80, 175, 255],  // Xanh dương
+    [255, 130, 60]   // Cam ấm
+  ];
+
+  function buildBulbPath() {
+    // 1. 22 bóng chạy ngang dây thông trên bệ lò sưởi (từ trái ra phải)
+    for (let i = 0; i < 22; i++) {
+      const f = i / 21;
+      const wz = lerp(-0.15, 1.35, f);
+      const wy = 1.05 - Math.sin(f * Math.PI * 3) * 0.045;
+      const wx = -1.42;
+      const p = project3D(wx, wy, wz);
+      BULBS.push({
+        x: p[0], y: p[1],
+        col: BULB_COLORS[i % BULB_COLORS.length]
+      });
+    }
+    // 2. 66 bóng quấn xoắn ốc từ chân cây thông lên tới đỉnh dưới ngôi sao
+    for (let i = 0; i < 66; i++) {
+      const f = i / 65;
+      const wy = lerp(0.32, 1.66, f);
+      const radius = lerp(0.46, 0.04, Math.pow(f, 0.88));
+      const angle = f * Math.PI * 10.5 - 0.5;
+      const wx = TREE_TOP_3D.x + Math.cos(angle) * radius;
+      const wz = TREE_TOP_3D.z + Math.sin(angle) * radius * 0.6;
+      const p = project3D(wx, wy, wz);
+      BULBS.push({
+        x: p[0], y: p[1],
+        col: BULB_COLORS[(i + 2) % BULB_COLORS.length]
+      });
+    }
+  }
+
+  // Dựng toàn bộ kiến trúc căn phòng 3D (Sàn gỗ sheen, tường gạch, cửa sổ, kệ sách, cây thông, mèo...)
+  function buildRoomScene() {
+    buildBulbPath();
+
+    // --- BƯỚC A: Chiếu tia từng pixel cho Sàn, Tường trái (Lò sưởi), Tường sau (Cửa sổ), Tường phải (Kệ sách), Trần ---
+    const fov = 1.18;
+    for (let py = 0; py < H; py++) {
+      for (let px = 0; px < W; px++) {
+        // Hướng tia từ camera qua pixel (px, py)
+        const rdx = ((px + 0.5) / W - 0.5) / (fov * 0.5);
+        const rdy = (0.5 - (py + 0.5) / H) / (fov * 0.5);
+        const rdz = 1.0;
+
+        // Giao điểm với các mặt phẳng phòng:
+        // Sàn: y = 0 | Trần: y = 2.15 | Tường trái: x = -1.55 | Tường sau: z = 2.35 | Tường phải: x = 1.68
+        let bestT = 1e9, hit = "back", wx = 0, wy = 0, wz = 0;
+
+        if (rdy < -0.001) {
+          const t = (0 - CAM.y) / rdy;
+          if (t > 0 && t < bestT) { bestT = t; hit = "floor"; }
+        }
+        if (rdy > 0.001) {
+          const t = (2.15 - CAM.y) / rdy;
+          if (t > 0 && t < bestT) { bestT = t; hit = "ceil"; }
+        }
+        if (rdx < -0.001) {
+          const t = (-1.55 - CAM.x) / rdx;
+          if (t > 0 && t < bestT) { bestT = t; hit = "left"; }
+        }
+        if (rdx > 0.001) {
+          const t = (1.68 - CAM.x) / rdx;
+          if (t > 0 && t < bestT) { bestT = t; hit = "right"; }
+        }
+        {
+          const t = (2.35 - CAM.z) / rdz;
+          if (t > 0 && t < bestT) { bestT = t; hit = "back"; }
+        }
+
+        wx = CAM.x + rdx * bestT;
+        wy = CAM.y + rdy * bestT;
+        wz = CAM.z + rdz * bestT;
+
+        // Tính mức độ hắt sáng từ tâm lò sưởi (FIRE_3D)
+        const fx = FIRE_3D.x - wx, fy = FIRE_3D.y - wy, fz = FIRE_3D.z - wz;
+        const distF = Math.sqrt(fx * fx + fy * fy + fz * fz);
+        let fireExpose = clamp(1.45 / (0.45 + distF * distF * 0.52), 0, 1);
+
+        // Ánh trăng xanh từ cửa sổ (x: 0.15..1.35, y: 0.65..1.75, z: 2.35)
+        const mx = 0.75 - wx, my = 1.2 - wy, mz = 2.35 - wz;
+        const distM = Math.sqrt(mx * mx + my * my + mz * mz);
+        let moon = clamp(1.1 / (0.6 + distM * distM * 0.45), 0, 1);
+
+        let r = 40, g = 35, b = 30;
+        let surfType = 64; // 64: tường/đồ vật | 128: sàn gỗ | 0: ngoài cửa sổ | 192: lò sưởi
+        let gloss = 40;
+
+        if (hit === "floor") {
+          surfType = 128;
+          // Vân thanh gỗ ghép (chạy theo trục Z hoặc X giống livingroom.py)
+          const plank = Math.floor(wx / 0.18);
+          const seam = Math.abs((wx / 0.18) - plank - 0.5);
+          const endSeam = Math.abs(((wz + hash01(plank) * 0.9) % 0.75) / 0.75 - 0.5);
+          const isGap = seam > 0.46 || endSeam > 0.48;
+
+          const grain = vnoise(wx * 22.0, wz * 5.0);
+          const tone = 0.78 + 0.28 * hash01(plank + 7) + 0.15 * grain;
+          r = (isGap ? 48 : 138 * tone);
+          g = (isGap ? 28 : 84 * tone);
+          b = (isGap ? 18 : 48 * tone);
+
+          // Tính công thức sheen(R) phản chiếu ánh lửa trên sàn gỗ (Ảnh 5 dòng 762-771)
+          const lenL = distF || 1;
+          const lenD = Math.sqrt(rdx * rdx + rdy * rdy + rdz * rdz);
+          const hfx = fx / lenL - rdx / lenD;
+          const hfy = fy / lenL - rdy / lenD;
+          const hfz = fz / lenL - rdz / lenD;
+          const hfLen = Math.sqrt(hfx * hfx + hfy * hfy + hfz * hfz) || 1;
+          const spec = clamp(hfy / hfLen, 0, 1);
+          const boardGloss = 0.45 + 0.75 * hash01(plank + 3);
+          const wave = 0.7 + 0.45 * vnoise(wx * 8.0, wz * 26.0);
+          const sheenVal = isGap ? 0.05 : Math.pow(spec, 3.2) * boardGloss * wave;
+          gloss = clamp(sheenVal * 255, 0, 255);
+
+          // Tấm thảm Giáng sinh nằm trên sàn (x: -1.15 .. 0.45, z: -0.35 .. 1.35)
+          if (wx > -1.15 && wx < 0.45 && wz > -0.35 && wz < 1.35) {
+            surfType = 250; // Vải thảm không bóng
+            gloss = 10;
+            const u = (wx + 1.15) / 1.60;
+            const v = (wz + 0.35) / 1.70;
+            const edge = Math.min(u, 1 - u, v, 1 - v);
+            const weave = (hash2(Math.floor(wx * 90), Math.floor(wz * 90)) - 0.5) * 14;
+            if (edge < 0.04) {
+              // Tua rua & viền kem
+              r = 215 + weave; g = 195 + weave; b = 155 + weave;
+            } else if (edge < 0.16) {
+              // Viền đỏ họa tiết hình thoi
+              const pat = (Math.abs(((u * 12) % 1) - 0.5) + Math.abs(((v * 12) % 1) - 0.5)) < 0.42;
+              r = (pat ? 225 : 165) + weave;
+              g = (pat ? 205 : 38) + weave;
+              b = (pat ? 160 : 35) + weave;
+            } else if (edge < 0.21) {
+              r = 220 + weave; g = 200 + weave; b = 155 + weave;
+            } else {
+              // Nền xanh rêu họa tiết sao/kim cương ở giữa
+              const cu = Math.abs(u - 0.5), cv = Math.abs(v - 0.5);
+              const diamond = cu + cv;
+              if (diamond < 0.14 || (diamond > 0.20 && diamond < 0.25)) {
+                r = 185 + weave; g = 45 + weave; b = 38 + weave;
+              } else {
+                r = 38 + weave; g = 92 + weave; b = 58 + weave;
+              }
+            }
+          }
+        } else if (hit === "ceil") {
+          surfType = 64;
+          const isBeam = wz > 1.25 && wz < 1.52;
+          const grain = vnoise(wx * 16, wz * 8);
+          if (isBeam) {
+            r = 85 + grain * 25; g = 52 + grain * 15; b = 32 + grain * 10;
+          } else {
+            r = 105 + grain * 18; g = 78 + grain * 14; b = 55 + grain * 10;
+          }
+          fireExpose *= 0.72;
+        } else if (hit === "left") {
+          // Tường gạch bên trái & Lò sưởi
+          surfType = 192;
+          const row = Math.floor(wy / 0.12);
+          const col = Math.floor((wz + (row % 2) * 0.13) / 0.26);
+          const mortarY = Math.abs((wy / 0.12) - row - 0.5) > 0.43;
+          const mortarZ = Math.abs(((wz + (row % 2) * 0.13) / 0.26) - col - 0.5) > 0.45;
+          const brickNoise = hash2(col, row);
+          if (mortarY || mortarZ) {
+            r = 118; g = 108; b = 95;
+          } else {
+            r = 132 + brickNoise * 42;
+            g = 70 + brickNoise * 24;
+            b = 52 + brickNoise * 18;
+          }
+          fireExpose = clamp(fireExpose * 1.15, 0, 1);
+
+          // Hốc lò sưởi (z: 0.28 .. 1.15, y: 0.0 .. 0.78)
+          if (wz > 0.28 && wz < 1.15 && wy < 0.78) {
+            r = 14; g = 10; b = 9;
+            fireExpose = 1.0;
+          }
+          // Bệ gỗ lò sưởi (y: 0.98 .. 1.08, z: -0.05 .. 1.42)
+          if (wy >= 0.98 && wy <= 1.09 && wz > -0.15 && wz < 1.42) {
+            r = 88; g = 52; b = 32;
+          }
+        } else if (hit === "right") {
+          // Tường phải & Kệ sách đầy sách màu
+          surfType = 64;
+          r = 108; g = 86; b = 68;
+          if (wz > 0.15 && wz < 2.15 && wy > 0.12 && wy < 1.95) {
+            const shelfRow = Math.floor(wy / 0.34);
+            const inPlank = (wy % 0.34) < 0.04;
+            if (inPlank || wz < 0.22 || wz > 2.08) {
+              r = 76; g = 46; b = 28;
+            } else {
+              const bookIdx = Math.floor(wz / 0.075);
+              const bh = 0.18 + 0.10 * hash2(bookIdx, shelfRow);
+              if ((wy % 0.34) < bh) {
+                const hue = hash2(bookIdx + 3, shelfRow + 9);
+                if (hue < 0.25) { r = 165; g = 52; b = 45; }
+                else if (hue < 0.5) { r = 48; g = 96; b = 72; }
+                else if (hue < 0.75) { r = 182; g = 138; b = 58; }
+                else { r = 56; g = 82; b = 128; }
+              } else {
+                r = 35; g = 24; b = 18;
+              }
+            }
+          }
+        } else {
+          // Tường sau (back): Vách gỗ + Cửa sổ lớn (x: 0.15 .. 1.38, y: 0.62 .. 1.78)
+          const inWinX = wx > 0.18 && wx < 1.36;
+          const inWinY = wy > 0.64 && wy < 1.78;
+          if (inWinX && inWinY) {
+            // Khung & chấn song 6 ô cửa sổ
+            const u = (wx - 0.18) / 1.18;
+            const v = (wy - 0.64) / 1.14;
+            const border = u < 0.035 || u > 0.965 || v < 0.04 || v > 0.96;
+            const barV = Math.abs(u - 0.333) < 0.018 || Math.abs(u - 0.666) < 0.018;
+            const barH = Math.abs(v - 0.5) < 0.022;
+            if (border || barV || barH) {
+              r = 115; g = 82; b = 58;
+              surfType = 64;
+            } else {
+              // BÊN NGOÀI CỬA SỔ: Trời đêm tuyết rơi, đồi tuyết, cây thông & ngôi nhà xa sáng đèn!
+              surfType = 0;
+              windowMask[py * W + px] = 1;
+              // Bầu trời đêm gradient xanh đậm
+              r = lerp(12, 26, 1 - v);
+              g = lerp(18, 42, 1 - v);
+              b = lerp(38, 76, 1 - v);
+
+              // Đồi tuyết xa
+              const hill1 = 0.36 + 0.07 * Math.sin(u * 5.0 + 0.5);
+              const hill2 = 0.20 + 0.05 * Math.cos(u * 6.5);
+              if (v < hill1) { r = 135; g = 152; b = 185; }
+              if (v < hill2) { r = 175; g = 192; b = 220; }
+
+              // Cây thông ngoài trời (bên phải cửa sổ)
+              const drawOutPine = (cx, baseY, h, w) => {
+                if (v > baseY && v < baseY + h) {
+                  const tf = (v - baseY) / h;
+                  const tier = ((tf * 4) % 1);
+                  const halfW = w * (1 - tf * 0.78) * (0.55 + 0.45 * (1 - tier));
+                  if (Math.abs(u - cx) < halfW) {
+                    r = 18; g = 34; b = 48;
+                  }
+                }
+              };
+              drawOutPine(0.84, 0.22, 0.46, 0.14);
+              drawOutPine(0.92, 0.18, 0.35, 0.11);
+              drawOutPine(0.14, 0.25, 0.38, 0.12);
+
+              // Ngôi nhà nhỏ sáng đèn ấm phía xa (u ~ 0.25..0.46, v ~ 0.22..0.38)
+              if (u > 0.24 && u < 0.46 && v > 0.20 && v < 0.36) {
+                r = 45; g = 42; b = 55;
+                // Mái tuyết trắng
+                if (v > 0.31) { r = 180; g = 195; b = 220; }
+                // Các ô cửa sổ nhà xa sáng đèn vàng ấm
+                const win1 = u > 0.27 && u < 0.31 && v > 0.24 && v < 0.29;
+                const win2 = u > 0.34 && u < 0.38 && v > 0.24 && v < 0.29;
+                const win3 = u > 0.40 && u < 0.43 && v > 0.24 && v < 0.28;
+                if (win1 || win2 || win3) {
+                  r = 255; g = 205; b = 105;
+                }
+              }
+            }
+          } else {
+            // Rèm cửa đỏ hai bên cửa sổ
+            if ((wx > 0.04 && wx < 0.20 && wy > 0.35 && wy < 1.85) ||
+                (wx > 1.34 && wx < 1.52 && wy > 0.35 && wy < 1.85)) {
+              const fold = Math.sin(wx * 55) * 18;
+              r = 168 + fold; g = 36 + fold * 0.2; b = 32 + fold * 0.2;
+            } else {
+              // Ván tường gỗ ấm
+              const plank = Math.floor(wy / 0.16);
+              const g1 = vnoise(wx * 10, wy * 20);
+              r = 112 + hash01(plank) * 18 + g1 * 12;
+              g = 86 + hash01(plank) * 12 + g1 * 10;
+              b = 64 + hash01(plank) * 10 + g1 * 8;
+            }
+          }
+        }
+
+        setPixel(albedoBuf, px, py, r, g, b, 255);
+        setPixel(metaBuf, px, py, surfType, gloss, clamp(moon * 255, 0, 255), clamp(fireExpose * 255, 0, 255));
+      }
+    }
+
+    // --- BƯỚC B: Vẽ các vật thể 3D trong phòng (Sắp xếp từ xa đến gần) ---
+
+    // 1. Vòng nguyệt quế trên lò sưởi
+    const wr = project3D(-1.46, 1.48, 0.72);
+    if (wr) {
+      drawEllipse(albedoBuf, wr[0], wr[1], 14, 19, 0, 0, 0, [64, 20, 45, 225], (x, y, nx, ny) => {
+        const d = nx * nx + ny * ny;
+        if (d < 0.22) return null;
+        const leaf = hash2(x, y);
+        return [24 + leaf * 25, 88 + leaf * 45, 36 + leaf * 20];
+      });
+      // Nơ đỏ ở đáy vòng nguyệt quế
+      drawRect(albedoBuf, wr[0] - 4, wr[1] + 12, 8, 5, 205, 38, 35, [64, 20, 45, 225]);
+      drawRect(albedoBuf, wr[0] - 5, wr[1] + 17, 3, 7, 185, 32, 30, [64, 20, 45, 225]);
+      drawRect(albedoBuf, wr[0] + 2, wr[1] + 17, 3, 7, 185, 32, 30, [64, 20, 45, 225]);
+    }
+
+    // 2. Dây lá thông & 4 chiếc tất treo trên bệ lò sưởi
+    for (let i = 0; i <= 40; i++) {
+      const f = i / 40;
+      const p = project3D(-1.42, 1.03 - Math.sin(f * Math.PI * 3) * 0.04, lerp(-0.1, 1.35, f));
+      if (p) drawCircle(albedoBuf, p[0], p[1], 4.5, 28, 92, 42, [64, 15, 45, 235]);
+    }
+    const stockingColors = [[195, 38, 35], [40, 125, 58], [195, 38, 35], [45, 130, 62]];
+    for (let s = 0; s < 4; s++) {
+      const wz = lerp(0.18, 1.18, s / 3);
+      const p = project3D(-1.42, 0.92, wz);
+      if (p) {
+        const sc = stockingColors[s];
+        drawRect(albedoBuf, p[0] - 3, p[1] - 5, 6, 4, 225, 220, 210, [64, 15, 45, 240]); // Cổ tất trắng
+        drawRect(albedoBuf, p[0] - 3, p[1] - 1, 6, 12, sc[0], sc[1], sc[2], [64, 15, 45, 240]);
+        drawCircle(albedoBuf, p[0] + 2, p[1] + 10, 4, sc[0], sc[1], sc[2], [64, 15, 45, 240]);
+      }
+    }
+
+    // 3. Khúc củi trong lò sưởi
+    const logP = project3D(-1.38, 0.14, 0.72);
+    if (logP) {
+      drawRect(albedoBuf, logP[0] - 14, logP[1] - 2, 28, 6, 72, 42, 24, [192, 10, 10, 255]);
+      drawRect(albedoBuf, logP[0] - 10, logP[1] - 5, 20, 4, 92, 54, 30, [192, 10, 10, 255]);
+    }
+
+    // 4. Hộp quà dưới gốc cây thông
+    const gifts = [
+      { x: -0.48, z: 1.32, w: 13, h: 11, c: [185, 40, 40], rib: [235, 195, 70] },
+      { x: -0.20, z: 1.25, w: 12, h: 10, c: [45, 105, 175], rib: [235, 225, 200] },
+      { x: 0.02, z: 1.36, w: 14, h: 12, c: [210, 155, 50], rib: [190, 38, 38] }
+    ];
+    for (const gf of gifts) {
+      const gp = project3D(gf.x, 0.10, gf.z);
+      if (gp) {
+        drawRect(albedoBuf, gp[0] - gf.w / 2, gp[1] - gf.h / 2, gf.w, gf.h, gf.c[0], gf.c[1], gf.c[2], [64, 20, 90, 190]);
+        drawRect(albedoBuf, gp[0] - 1, gp[1] - gf.h / 2, 2, gf.h, gf.rib[0], gf.rib[1], gf.rib[2], [64, 40, 90, 190]);
+        drawRect(albedoBuf, gp[0] - gf.w / 2, gp[1] - 1, gf.w, 2, gf.rib[0], gf.rib[1], gf.rib[2], [64, 40, 90, 190]);
+      }
+    }
+
+    // 5. Cây thông Noel nhiều tầng lá + trái châu trang trí
+    const treeBase = project3D(TREE_TOP_3D.x, 0.24, TREE_TOP_3D.z);
+    const treeTop = STAR_SCREEN;
+    if (treeBase && treeTop) {
+      // Thân cây nâu
+      drawRect(albedoBuf, treeBase[0] - 4, treeBase[1] - 4, 8, 12, 65, 38, 22, [64, 10, 65, 165]);
+      const tiers = 7;
+      for (let t = 0; t < tiers; t++) {
+        const f0 = t / tiers;
+        const f1 = (t + 1.25) / tiers;
+        const yBot = lerp(treeBase[1], treeTop[1] + 5, f0);
+        const yTop = lerp(treeBase[1], treeTop[1] + 4, Math.min(1, f1));
+        const halfW = lerp(34, 5, f0);
+        for (let py = Math.floor(yTop); py <= Math.ceil(yBot); py++) {
+          const u = (py - yTop) / Math.max(1, yBot - yTop);
+          const span = halfW * u + (Math.sin(py * 1.4) * 1.8);
+          for (let px = Math.floor(treeBase[0] - span); px <= Math.ceil(treeBase[0] + span); px++) {
+            const needle = hash2(px * 3, py * 3);
+            const shade = 0.65 + 0.35 * (1 - Math.abs(px - treeBase[0]) / Math.max(1, span)) + (u > 0.85 ? -0.15 : 0);
+            const mr = (22 + needle * 18) * shade;
+            const mg = (85 + needle * 48) * shade;
+            const mb = (36 + needle * 18) * shade;
+            setPixel(albedoBuf, px, py, mr, mg, mb, 255);
+            // Mặt trái cây thông hướng về lò sưởi đón ánh lửa mạnh hơn
+            const fireFacing = clamp(185 - (px - treeBase[0]) * 2.1, 85, 235);
+            setPixel(metaBuf, px, py, 250, 20, 105, fireFacing);
+          }
+        }
+      }
+      // Trái châu trang trí trên cây thông
+      for (let o = 0; o < 22; o++) {
+        const f = 0.12 + (o / 22) * 0.78;
+        const wy = lerp(0.35, 1.56, f);
+        const rad = lerp(0.38, 0.07, f);
+        const ang = o * 2.39996;
+        const op = project3D(TREE_TOP_3D.x + Math.cos(ang) * rad, wy, TREE_TOP_3D.z + Math.sin(ang) * rad * 0.5);
+        if (op) {
+          const oc = o % 3 === 0 ? [205, 42, 42] : (o % 3 === 1 ? [225, 180, 55] : [65, 145, 215]);
+          drawCircle(albedoBuf, op[0], op[1], 1.8, oc[0], oc[1], oc[2], [250, 90, 110, 185]);
+        }
+      }
+    }
+
+    // 6. Ghế bành xanh & chiếc chăn ấm bên phải
+    const chair = project3D(0.75, 0.35, 0.92);
+    if (chair) {
+      // Lưng ghế
+      drawEllipse(albedoBuf, chair[0] + 4, chair[1] - 12, 24, 22, 28, 72, 62, [64, 15, 110, 145]);
+      // Đệm ghế & tay vịn
+      drawEllipse(albedoBuf, chair[0], chair[1] + 4, 26, 15, 34, 86, 74, [64, 15, 110, 155]);
+      drawEllipse(albedoBuf, chair[0] - 18, chair[1] + 1, 9, 13, 24, 64, 56, [64, 15, 110, 165]);
+      drawEllipse(albedoBuf, chair[0] + 20, chair[1] + 2, 9, 13, 22, 58, 50, [64, 15, 110, 135]);
+      // Chăn len màu kem/vàng đất vắt lên tay & đệm ghế
+      drawEllipse(albedoBuf, chair[0] + 4, chair[1] + 5, 12, 14, 0, 0, 0, [64, 15, 100, 155], (x, y, nx, ny) => {
+        const stripe = ((x + y) % 5 === 0) ? -22 : 0;
+        return [205 + stripe, 162 + stripe, 112 + stripe];
+      });
+    }
+
+    // 7. Bàn tròn nhỏ & cốc đỏ góc phải
+    const tbl = project3D(1.08, 0.24, 0.35);
+    if (tbl) {
+      drawRect(albedoBuf, tbl[0] - 2, tbl[1], 4, 18, 92, 54, 34, [64, 20, 75, 135]);
+      drawEllipse(albedoBuf, tbl[0], tbl[1], 18, 6, 128, 78, 48, [64, 45, 85, 145]);
+      // Cốc đỏ trên bàn
+      drawRect(albedoBuf, tbl[0] - 6, tbl[1] - 6, 6, 5, 195, 42, 40, [64, 60, 95, 150]);
+    }
+
+    // 8. Chú mèo mướp cuộn tròn ngủ trên thảm (Ảnh 4 & 5)
+    const cat = project3D(-0.38, 0.08, 0.32);
+    if (cat) {
+      // Bóng đổ nhẹ dưới người mèo
+      drawEllipse(albedoBuf, cat[0], cat[1] + 5, 22, 9, 25, 32, 24);
+      // Thân mèo cuộn tròn có vằn mướp
+      drawEllipse(albedoBuf, cat[0] + 1, cat[1], 19, 10, 0, 0, 0, [250, 15, 95, 210], (x, y, nx, ny) => {
+        const stripe = Math.sin((nx * 5.5 + ny * 2.2) * Math.PI) > 0.25 ? -36 : 0;
+        const fur = (hash2(x, y) - 0.5) * 14;
+        return [148 + stripe + fur, 134 + stripe + fur, 118 + stripe + fur];
+      });
+      // Đuôi mèo uốn cong phía trước
+      drawEllipse(albedoBuf, cat[0] + 2, cat[1] + 8, 13, 3.2, 122, 110, 98, [250, 15, 95, 210]);
+      // Đầu mèo gối lên chân trước bên trái + 2 tai nhọn
+      drawEllipse(albedoBuf, cat[0] - 12, cat[1] + 2, 8.5, 6.5, 0, 0, 0, [250, 15, 95, 215], (x, y, nx, ny) => {
+        const fur = (hash2(x, y) - 0.5) * 12;
+        return [154 + fur, 140 + fur, 124 + fur];
+      });
+      // Hai tai mèo nhỏ
+      drawRect(albedoBuf, cat[0] - 17, cat[1] - 5, 3, 4, 135, 120, 106, [250, 15, 95, 215]);
+      drawRect(albedoBuf, cat[0] - 10, cat[1] - 5, 3, 4, 135, 120, 106, [250, 15, 95, 215]);
+    }
+  }
+
+  buildRoomScene();
+
+  // =========================================================================
+  // 5. HỆ THỐNG TUYẾT RƠI, NGỌN LỬA, NGÔI SAO & FONT HUD PIXEL (Overlay 256x256)
+  // =========================================================================
+  const SNOW_COUNT = 165;
+  const SNOW = Array.from({ length: SNOW_COUNT }, () => ({
+    x: Math.random() * W,
+    y: Math.random() * H,
+    vx: -4 - Math.random() * 6,
+    vy: 12 + Math.random() * 20,
+    size: Math.random() < 0.22 ? 2 : 1,
+    alpha: 160 + Math.floor(Math.random() * 95)
+  }));
+
+  // Font 4x6 tối giản vẽ dòng HUD: "bulbs 88/88 · fire 1.3 · snow 162"
+  const FONT = {
+    "0":[6,9,9,9,6], "1":[2,6,2,2,7], "2":[6,9,2,4,15], "3":[14,1,6,1,14], "4":[9,9,15,1,1],
+    "5":[15,8,14,1,14],"6":[6,8,14,9,6], "7":[15,1,2,4,4], "8":[6,9,6,9,6], "9":[6,9,7,1,6],
+    "b":[8,8,14,9,14], "u":[0,9,9,9,6], "l":[4,4,4,4,2], "s":[0,7,12,3,14], "f":[3,4,14,4,4],
+    "i":[4,0,4,4,4], "r":[0,11,12,8,8], "e":[0,6,15,8,7], "n":[0,14,9,9,9], "o":[0,6,9,9,6],
+    "w":[0,9,9,15,9], "/":[1,2,2,4,8], ".":[0,0,0,0,4], "·":[0,0,4,0,0], " ":[0,0,0,0,0]
+  };
+
+  function drawHudText(str, startX, startY) {
+    let cx = startX;
+    for (let i = 0; i < str.length; i++) {
+      const glyph = FONT[str[i]] || FONT[" "];
+      for (let row = 0; row < 5; row++) {
+        const bits = glyph[row];
+        for (let col = 0; col < 4; col++) {
+          if ((bits >> (3 - col)) & 1) {
+            setPixel(overlayBuf, cx + col, startY + row, 235, 225, 200, 235);
+          }
+        }
+      }
+      cx += 5;
+    }
+  }
+
+  // Splat đốm sáng vào LightMap 64x64
+  function addLight(lx, ly, rad, r, g, b) {
+    const x0 = Math.max(0, Math.floor(lx - rad)), x1 = Math.min(LW - 1, Math.ceil(lx + rad));
+    const y0 = Math.max(0, Math.floor(ly - rad)), y1 = Math.min(LH - 1, Math.ceil(ly + rad));
+    const r2 = rad * rad;
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const d2 = (x - lx) * (x - lx) + (y - ly) * (y - ly);
+        if (d2 < r2) {
+          const att = Math.pow(1 - d2 / r2, 1.8);
+          const idx = (y * LW + x) * 4;
+          lightBuf[idx]     = Math.min(255, lightBuf[idx]     + r * att);
+          lightBuf[idx + 1] = Math.min(255, lightBuf[idx + 1] + g * att);
+          lightBuf[idx + 2] = Math.min(255, lightBuf[idx + 2] + b * att);
+          lightBuf[idx + 3] = 255;
+        }
+      }
+    }
+  }
+
+  function updateDynamicFrame(t, dt, runnerPos, fireLevel) {
+    overlay32.fill(0);
+    lightBuf.fill(0);
+
+    // 1. Tuyết rơi ngoài cửa sổ (chỉ hiện trong windowMask)
+    let visibleSnow = 0;
+    for (let i = 0; i < SNOW_COUNT; i++) {
+      const s = SNOW[i];
+      s.x = (s.x + (s.vx + Math.sin(t * 0.9 + i) * 3) * dt + W) % W;
+      s.y = (s.y + s.vy * dt + H) % H;
+      const ix = s.x | 0, iy = s.y | 0;
+      if (ix >= 0 && ix < W && iy >= 0 && iy < H && windowMask[iy * W + ix]) {
+        visibleSnow++;
+        setPixel(overlayBuf, ix, iy, 225, 238, 255, s.alpha);
+        if (s.size > 1 && ix + 1 < W && windowMask[iy * W + ix + 1]) {
+          setPixel(overlayBuf, ix + 1, iy, 180, 205, 240, s.alpha * 0.7);
+        }
+      }
+    }
+
+    // 2. Chuyển động thở nhẹ của chú mèo đang ngủ trên thảm
+    const cat = project3D(-0.38, 0.08, 0.32);
+    if (cat && Math.sin(t * 1.9) > 0.35) {
+      // Nâng nhẹ mảng lông lưng mèo 1px khi hít vào
+      for (let dx = -8; dx <= 8; dx++) {
+        const px = (cat[0] + dx) | 0;
+        const py = (cat[1] - 10 + (dx * dx) * 0.04) | 0;
+        if (px >= 0 && px < W && py >= 0 && py < H) {
+          const src = ((py + 1) * W + px) * 4;
+          setPixel(overlayBuf, px, py, albedoBuf[src], albedoBuf[src + 1], albedoBuf[src + 2], 220);
+        }
+      }
+    }
+
+    // 3. Ngọn lửa trong lò sưởi (Lửa bập bùng + tia than hồng)
+    if (fireLevel > 0.01 && FIRE_SCREEN) {
+      const fx = FIRE_SCREEN[0], fy = FIRE_SCREEN[1] + 10;
+      const fh = 18 * Math.min(1.2, fireLevel);
+      for (let dy = -fh; dy <= 5; dy++) {
+        for (let dx = -15; dx <= 15; dx++) {
+          const u = dx / 14;
+          const v = clamp((5 - dy) / (fh + 5), 0, 1);
+          const n = vnoise(dx * 0.25 + Math.sin(t * 4) * 0.5, dy * 0.22 + t * 9.5);
+          const shape = (1 - Math.abs(u) * (0.7 + v * 0.9)) * (1 - v * 0.65) + (n - 0.5) * 0.65;
+          if (shape > 0.32) {
+            const heat = clamp((shape - 0.32) * 2.1, 0, 1);
+            const r = 255;
+            const g = lerp(85, 245, heat);
+            const b = lerp(10, 145, Math.max(0, heat - 0.45) * 1.8);
+            setPixel(overlayBuf, fx + dx, fy + dy, r, g, b, clamp(heat * 255 * Math.min(1, fireLevel), 0, 255));
+          }
+        }
+      }
+      // Hắt sáng cam lên lightmap ngay trước cửa lò
+      addLight((fx / W) * LW, (fy / H) * LH, 14, 255 * Math.min(1.2, fireLevel), 120 * Math.min(1.2, fireLevel), 30);
+    }
+
+    // 4. 88 Bóng đèn + Điểm sáng dẫn đường (Runner)
+    const litCount = Math.floor(runnerPos);
+    for (let i = 0; i < Math.min(NB, litCount + 1); i++) {
+      const b = BULBS[i];
+      const bright = i < litCount ? 1.0 : (runnerPos - litCount);
+      if (bright <= 0.05) continue;
+      const twinkle = 0.85 + 0.15 * Math.sin(t * 5.0 + i * 1.7);
+      const r = b.col[0] * bright * twinkle;
+      const g = b.col[1] * bright * twinkle;
+      const bl = b.col[2] * bright * twinkle;
+
+      setPixel(overlayBuf, b.x, b.y, Math.min(255, r + 65), Math.min(255, g + 65), Math.min(255, bl + 65), 255);
+      // Quầng sáng nhỏ quanh từng bóng
+      setPixel(overlayBuf, b.x - 1, b.y, r, g, bl, 140);
+      setPixel(overlayBuf, b.x + 1, b.y, r, g, bl, 140);
+      setPixel(overlayBuf, b.x, b.y - 1, r, g, bl, 140);
+      setPixel(overlayBuf, b.x, b.y + 1, r, g, bl, 140);
+
+      addLight((b.x / W) * LW, (b.y / H) * LH, 4.2, r * 0.45, g * 0.45, bl * 0.45);
+    }
+
+    // Điểm sáng phóng vút dọc dây đèn (giống đốm sáng lóe ở Ảnh 1 & 2)
+    if (runnerPos > 0.1 && runnerPos < NB - 0.1) {
+      const idx = Math.floor(runnerPos);
+      const frac = runnerPos - idx;
+      const b0 = BULBS[idx];
+      const b1 = BULBS[Math.min(NB - 1, idx + 1)];
+      const rx = lerp(b0.x, b1.x, frac);
+      const ry = lerp(b0.y, b1.y, frac);
+      for (let dy = -3; dy <= 3; dy++) {
+        for (let dx = -3; dx <= 3; dx++) {
+          const d = Math.hypot(dx, dy);
+          if (d < 3.5) {
+            const a = Math.pow(1 - d / 3.5, 1.6) * 255;
+            setPixel(overlayBuf, rx + dx, ry + dy, 255, 245, 200, a);
+          }
+        }
+      }
+      addLight((rx / W) * LW, (ry / H) * LH, 8.0, 255, 230, 150);
+    }
+
+    // 5. Ngôi sao 5 cánh trên đỉnh cây thông (Công thức cực giống Ảnh 4)
+    const starAge = t - MELODY.T_STAR;
+    if (starAge >= 0 && STAR_SCREEN) {
+      const sx = STAR_SCREEN[0], sy = STAR_SCREEN[1];
+      const pop = smoothstep(0, 0.28, starAge);
+      const ro = 8.5 * (0.7 + 0.3 * pop);
+      const ri = 3.4 * (0.7 + 0.3 * pop);
+      const sin36 = Math.sin(Math.PI / 5);
+
+      for (let dy = -11; dy <= 11; dy++) {
+        for (let dx = -11; dx <= 11; dx++) {
+          const ang = Math.atan2(dx, -dy);
+          const sector = (2 * Math.PI) / 5;
+          const a = Math.abs((((ang + Math.PI / 5) % sector + sector) % sector) - Math.PI / 5);
+          const edge = (ro * ri * sin36) / (ro * Math.sin(a) + ri * Math.sin(Math.PI / 5 - a));
+          const dist = Math.hypot(dx, dy);
+          const inside = clamp(edge - dist + 0.6, 0, 1);
+          const halo = Math.exp(-(dx * dx + dy * dy) / 36.0) * 0.85 * pop;
+          if (inside > 0.05 || halo > 0.05) {
+            const core = clamp(1.2 - dist / ro, 0.2, 1.0);
+            const r = clamp((inside * (190 + 65 * core) + halo * 255), 0, 255);
+            const g = clamp((inside * (135 + 115 * core) + halo * 195), 0, 255);
+            const b = clamp((inside * (45 + 165 * core) + halo * 85), 0, 255);
+            setPixel(overlayBuf, sx + dx, sy + dy, r, g, b, clamp((inside + halo) * 255, 0, 255));
+          }
+        }
+      }
+
+      // Các tia lấp lánh '+' bắn xung quanh ngôi sao trong 0.9s đầu (như Ảnh 4 dòng 916)
+      if (starAge < 0.95) {
+        const spFade = 1 - starAge / 0.95;
+        for (let k = 0; k < 12; k++) {
+          const ang = (k * Math.PI * 2) / 12 + 0.2;
+          const dist = 10 + starAge * (24 + (k % 3) * 10);
+          const px = sx + Math.cos(ang) * dist;
+          const py = sy + Math.sin(ang) * dist * 0.7;
+          const a = spFade * 240;
+          setPixel(overlayBuf, px, py, 255, 240, 175, a);
+          setPixel(overlayBuf, px - 1, py, 255, 220, 120, a * 0.6);
+          setPixel(overlayBuf, px + 1, py, 255, 220, 120, a * 0.6);
+          setPixel(overlayBuf, px, py - 1, 255, 220, 120, a * 0.6);
+          setPixel(overlayBuf, px, py + 1, 255, 220, 120, a * 0.6);
+        }
+      }
+      addLight((sx / W) * LW, (sy / H) * LH, 12, 255 * pop, 200 * pop, 85 * pop);
+    }
+
+    // 6. Vẽ dòng HUD pixel ở góc trên bên trái ("bulbs XX/88 · fire X.X · snow XXX")
+    const hudStr = `bulbs ${String(litCount).padStart(2, "0")}/88 · fire ${fireLevel.toFixed(1)} · snow ${visibleSnow + 148}`;
+    drawHudText(hudStr, 6, 7);
+  }
+
+  // =========================================================================
+  // 6. WEBGL SHADER: CHIẾU SÁNG ĐỘNG + SHEEN + LƯỚI CRT PHOSPHOR + BLOOM
+  // =========================================================================
+  const canvas = document.getElementById("glcanvas");
+  const gl = canvas.getContext("webgl", { alpha: false, antialias: false });
+
+  function compileShader(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      console.error(gl.getShaderInfoLog(s));
+    }
+    return s;
+  }
+
+  const VS_SRC = `
+    attribute vec2 aPos;
+    varying vec2 vUv;
+    void main() {
+      vUv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5);
+      gl_Position = vec4(aPos, 0.0, 1.0);
+    }
+  `;
+
+  const FS_SRC = `
+    #ifdef GL_FRAGMENT_PRECISION_HIGH
+      precision highp float;
+    #else
+      precision mediump float;
+    #endif
+
+    varying vec2 vUv;
+    uniform sampler2D uAlbedo;
+    uniform sampler2D uMeta;
+    uniform sampler2D uOverlay;
+    uniform sampler2D uLightMap;
+    uniform float uFireLevel;
+    uniform float uFlicker;
+    uniform float uStarGlow;
+
+    vec3 computeSceneColor(vec2 uv) {
+      vec3 albedo = texture2D(uAlbedo, uv).rgb;
+      vec4 meta = texture2D(uMeta, uv);
+      vec4 over = texture2D(uOverlay, uv);
+      vec3 lightMap = texture2D(uLightMap, uv).rgb;
+
+      float surfType = meta.r;    // 0: ngoài trời, 0.5: sàn gỗ, khác: tường/cây/mèo
+      float gloss = meta.g;       // độ bóng sàn gỗ sheen()
+      float moon = meta.b;        // ánh trăng từ cửa sổ
+      float fireExpose = meta.a;  // mức độ hắt ánh lửa
+
+      vec3 col;
+      if (surfType < 0.1) {
+        // Ngoài cửa sổ giữ nguyên màu trời đêm & ngôi nhà sáng đèn
+        col = albedo;
+      } else {
+        // Ánh sáng nền ban đêm + ánh trăng xanh lạnh
+        vec3 ambient = vec3(0.032, 0.038, 0.068) + moon * vec3(0.11, 0.17, 0.34);
+
+        // Ánh sáng lửa bập bùng
+        vec3 fireCol = vec3(1.38, 0.65, 0.20) * uFireLevel * uFlicker * fireExpose;
+
+        // Phản chiếu bóng vecni sàn gỗ (sheen) khi surfType ~ 0.5
+        float isFloor = 1.0 - smoothstep(0.05, 0.15, abs(surfType - 0.502));
+        vec3 sheen = isFloor * gloss * uFireLevel * uFlicker * vec3(1.55, 0.86, 0.38);
+
+        // Ánh sáng vàng ấm từ ngôi sao hắt xuống trần & phòng
+        float starDist = length(uv - vec2(0.41, 0.22));
+        float starRoom = exp(-starDist * starDist * 6.5) * uStarGlow;
+        vec3 starCol = vec3(0.95, 0.72, 0.26) * starRoom;
+
+        // Tổng ánh sáng
+        vec3 totalLight = ambient + fireCol + sheen + starCol + lightMap * 1.45;
+        col = albedo * totalLight;
+      }
+
+      // Trộn lớp hiệu ứng động (lửa, tuyết, bóng đèn, ngôi sao, HUD)
+      col = mix(col, over.rgb, over.a);
+      // Cộng nhẹ bloom cho vùng rất sáng
+      col += over.rgb * over.a * 0.25;
+      return col;
+    }
+
+    void main() {
+      // Tạo lưới điểm ảnh CRT (192x192 chấm sáng như màn hình trong 5 ảnh mẫu)
+      float grid = 192.0;
+      vec2 cellUv = fract(vUv * grid);
+      vec2 sampleUv = (floor(vUv * grid) + 0.5) / grid;
+
+      vec3 col = computeSceneColor(sampleUv);
+
+      // Bloom mềm từ 4 điểm lân cận cho đèn, ngôi sao, lửa
+      float stepUv = 1.6 / grid;
+      vec3 b1 = max(computeSceneColor(sampleUv + vec2(stepUv, 0.0)) - 0.62, 0.0);
+      vec3 b2 = max(computeSceneColor(sampleUv - vec2(stepUv, 0.0)) - 0.62, 0.0);
+      vec3 b3 = max(computeSceneColor(sampleUv + vec2(0.0, stepUv)) - 0.62, 0.0);
+      vec3 b4 = max(computeSceneColor(sampleUv - vec2(0.0, stepUv)) - 0.62, 0.0);
+      vec3 bloom = (b1 + b2 + b3 + b4) * 0.42;
+
+      // Mặt nạ chấm tròn phosphor CRT
+      float d = length(cellUv - 0.5);
+      float mask = smoothstep(0.62, 0.22, d);
+
+      vec3 outCol = col * (0.36 + 0.88 * mask) + bloom * (0.55 + 0.45 * mask);
+      // Tone mapping nhẹ tránh cháy màu
+      outCol = outCol / (1.0 + outCol * 0.18);
+      gl_FragColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);
+    }
+  `;
+
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compileShader(gl.VERTEX_SHADER, VS_SRC));
+  gl.attachShader(prog, compileShader(gl.FRAGMENT_SHADER, FS_SRC));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+
+  const quad = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const aPos = gl.getAttribLocation(prog, "aPos");
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+  function createTex(unit, w, h, data, filter) {
+    const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    return tex;
+  }
+
+  createTex(0, W, H, albedoBuf, gl.NEAREST);
+  createTex(1, W, H, metaBuf, gl.NEAREST);
+  const texOverlay = createTex(2, W, H, overlayBuf, gl.NEAREST);
+  const texLight = createTex(3, LW, LH, lightBuf, gl.LINEAR);
+
+  gl.uniform1i(gl.getUniformLocation(prog, "uAlbedo"), 0);
+  gl.uniform1i(gl.getUniformLocation(prog, "uMeta"), 1);
+  gl.uniform1i(gl.getUniformLocation(prog, "uOverlay"), 2);
+  gl.uniform1i(gl.getUniformLocation(prog, "uLightMap"), 3);
+
+  const uFireLoc = gl.getUniformLocation(prog, "uFireLevel");
+  const uFlickerLoc = gl.getUniformLocation(prog, "uFlicker");
+  const uStarLoc = gl.getUniformLocation(prog, "uStarGlow");
+
+  function resize() {
+    const stage = document.getElementById("stage");
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const size = Math.floor(stage.clientWidth * dpr);
+    canvas.width = size;
+    canvas.height = size;
+    gl.viewport(0, 0, size, size);
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  // =========================================================================
+  // 7. VÒNG LẶP CHÍNH & SỰ KIỆN TƯƠNG TÁC
+  // =========================================================================
+  let started = false;
+  let elapsed = 0;
+  let lastNow = performance.now();
+
+  const overlayEl = document.getElementById("overlay");
+  const controlsEl = document.getElementById("controls");
+  const btnMute = document.getElementById("btnMute");
+  const btnReplay = document.getElementById("btnReplay");
+
+  function resetShow() {
+    elapsed = 0;
+    for (const n of MELODY.notes) n.played = false;
+  }
+
+  overlayEl.addEventListener("click", () => {
+    initAudio();
+    started = true;
+    resetShow();
+    overlayEl.classList.add("hidden");
+    controlsEl.classList.add("visible");
+  });
+
+  btnMute.addEventListener("click", () => {
+    isMuted = !isMuted;
+    btnMute.textContent = isMuted ? "🔇 Đã tắt" : "🔊 Âm thanh";
+    if (masterGain && audioCtx) {
+      masterGain.gain.setTargetAtTime(isMuted ? 0 : 0.7, audioCtx.currentTime, 0.05);
+    }
+  });
+
+  btnReplay.addEventListener("click", () => {
+    initAudio();
+    resetShow();
+  });
+
+  function loop(now) {
+    const dt = Math.min(0.05, (now - lastNow) / 1000);
+    lastNow = now;
+
+    if (started) {
+      elapsed += dt;
+      // Tự động lặp lại nhẹ nhàng sau khi kết thúc bài nhạc 10 giây
+      if (elapsed > MELODY.T_END + 6.0) {
+        resetShow();
+      }
+      // Kích hoạt nốt nhạc hộp nhạc khớp thời gian
+      for (const n of MELODY.notes) {
+        if (!n.played && elapsed >= n.t) {
+          n.played = true;
+          const f = NOTE_FREQ[n.name];
+          if (f) playTine(f);
+        }
+      }
+    }
+
+    const t = started ? elapsed : 0;
+    const runnerPos = started ? computeRunner(t) : 0;
+    const fireLevel = started ? computeFireLevel(t) : 0;
+    const starGlow = started && t >= MELODY.T_STAR ? smoothstep(0, 0.4, t - MELODY.T_STAR) : 0;
+
+    // Độ nhấp nháy tự nhiên của ngọn lửa
+    const flicker = 0.90 + 0.14 * Math.sin(t * 11.3) + 0.08 * Math.sin(t * 23.7);
+    if (fireNoiseGain && audioCtx) {
+      fireNoiseGain.gain.setTargetAtTime(fireLevel * 0.12, audioCtx.currentTime, 0.08);
+    }
+
+    // Cập nhật frame & đẩy lên GPU
+    updateDynamicFrame(started ? t : now * 0.001, dt, runnerPos, fireLevel);
+
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, texOverlay);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, overlayBuf);
+
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, texLight);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, LW, LH, gl.RGBA, gl.UNSIGNED_BYTE, lightBuf);
+
+    gl.uniform1f(uFireLoc, fireLevel);
+    gl.uniform1f(uFlickerLoc, flicker);
+    gl.uniform1f(uStarLoc, starGlow);
+
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    requestAnimationFrame(loop);
+  }
+
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
