@@ -116,7 +116,7 @@
   // =========================================================================
   const NOTE_FREQ = {
     C4: 261.63, D4: 293.66, E4: 329.63, F4: 349.23, G4: 392.00, A4: 440.00, B4: 493.88,
-    C5: 523.25, D5: 587.33, E5: 659.25, F5: 698.46, G5: 783.99, A5: 880.00
+    C5: 523.25, D5: 587.33, E5: 659.25, F5: 698.46, G5: 783.99, A5: 880.00, C6: 1046.50
   };
 
   const VERSE_STR =
@@ -185,17 +185,17 @@
   }
 
   function computeFireLevel(t) {
-    if (t < MELODY.T_STAR + 0.18) return 0;
-    const up = clamp((t - MELODY.T_STAR - 0.18) / 0.85, 0, 1);
+    if (t < MELODY.T_STAR + 0.14) return 0;
+    const up = clamp((t - MELODY.T_STAR - 0.14) / 0.85, 0, 1);
     const s = up * up * (3 - 2 * up);
-    const roar = 1.0 + 0.32 * Math.exp(-Math.max(t - MELODY.T_STAR - 0.85, 0) / 1.2);
+    const roar = 1.0 + 0.34 * Math.exp(-Math.max(t - MELODY.T_STAR - 0.85, 0) / 1.2);
     return s * roar;
   }
 
   // =========================================================================
-  // 3. WEB AUDIO API (Hộp nhạc tine + Tiếng lửa cháy lách tách)
+  // 3. WEB AUDIO API (Hộp nhạc + Tiếng lửa + Hợp âm nổ đỉnh cây thông)
   // =========================================================================
-  let audioCtx = null, masterGain = null, fireNoiseGain = null, isMuted = false;
+  let audioCtx = null, masterGain = null, fireNoiseGain = null, isMuted = false, starBurstPlayed = false;
 
   function initAudio() {
     if (!audioCtx) {
@@ -221,7 +221,7 @@
 
       const filter = audioCtx.createBiquadFilter();
       filter.type = "lowpass";
-      filter.frequency.value = 900;
+      filter.frequency.value = 920;
 
       fireNoiseGain = audioCtx.createGain();
       fireNoiseGain.gain.value = 0;
@@ -233,12 +233,12 @@
     if (audioCtx.state === "suspended") audioCtx.resume();
   }
 
-  function playTine(freq) {
+  function playTine(freq, gainScale = 1.0) {
     if (!audioCtx || isMuted) return;
     const now = audioCtx.currentTime;
     const ring = 1.15 * Math.pow(523.0 / freq, 0.45);
     const noteGain = audioCtx.createGain();
-    noteGain.gain.setValueAtTime(0.24, now);
+    noteGain.gain.setValueAtTime(0.24 * gainScale, now);
     noteGain.connect(masterGain);
 
     const partials = [
@@ -261,8 +261,15 @@
     }
   }
 
+  function playStarExplosionChord() {
+    if (!audioCtx || isMuted) return;
+    [NOTE_FREQ.C5, NOTE_FREQ.E5, NOTE_FREQ.G5, NOTE_FREQ.C6].forEach((f, idx) => {
+      setTimeout(() => playTine(f, 0.55), idx * 45);
+    });
+  }
+
   // =========================================================================
-  // 4. DỰNG CẢNH 3D PHÒNG NHỎ HƠN 20%, LÒ SƯỞI 3D LÕM & TRANG TRÍ CỔ ĐIỂN
+  // 4. HỆ THỐNG 3D RAYTRACING CHUẨN (HỐC LÒ SƯỞI MỞ + ĐẦU HƯƠU 3D CÓ SỪNG)
   // =========================================================================
   const albedoBuf   = new Uint8Array(W * H * 4);
   const metaBuf     = new Uint8Array(W * H * 4); // R: surfType, G: gloss, B: moon, A: fireExpose
@@ -273,19 +280,17 @@
   const fireboxMask = new Uint8Array(W * H);
   const depthBuf    = new Float32Array(W * H);
 
-  // Thu nhỏ kích thước phòng ~20% & đưa camera lại gần để mọi chi tiết sắc nét
-  const CAM = { x: 0.25, y: 0.72, z: -1.15 };
-  const FOV = 1.18;
-  const HORIZON_Y = 0.41;
-  const X_LEFT = -0.62;
+  const CAM = { x: 0.36, y: 0.72, z: -1.16 };
+  const FOV = 1.16;
+  const HORIZON_Y = 0.40;
+  const X_LEFT = -0.64;
   const Z_BACK = 1.92;
-  const Y_CEIL = 1.96;
+  const Y_CEIL = 1.94;
 
-  // Thông số hốc lò sưởi 3D lõm vào tường trái
-  const FB_X_FRONT = X_LEFT + 0.02;
-  const FB_X_BACK  = X_LEFT - 0.18;
-  const FB_Z0 = 0.62, FB_Z1 = 1.42;
-  const FB_Y0 = 0.06, FB_Y1 = 0.72;
+  const CHIM_X = X_LEFT + 0.14; // -0.50
+  const FB_X_BACK = X_LEFT - 0.10; // -0.74
+  const FB_Z0 = 0.64, FB_Z1 = 1.34;
+  const FB_Y0 = 0.07, FB_Y1 = 0.68;
 
   function project3D(wx, wy, wz) {
     const dx = wx - CAM.x, dy = wy - CAM.y, dz = wz - CAM.z;
@@ -297,20 +302,137 @@
 
   function rayBox(ox, oy, oz, dx, dy, dz, x0, y0, z0, x1, y1, z1) {
     let tmin = -1e9, tmax = 1e9, side = 0;
-    const checkAxis = (o, d, a, b, sBase) => {
+    const axis = (o, d, a, b, sBase) => {
       if (Math.abs(d) < 1e-8) return o >= a && o <= b;
-      let t1 = (a - o) / d, t2 = (b - o) / d;
-      let s1 = sBase, s2 = sBase + 1;
-      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; const ts = s1; s1 = s2; s2 = ts; }
+      let t1 = (a - o) / d, t2 = (b - o) / d, s1 = sBase, s2 = sBase + 1;
+      if (t1 > t2) { let tmp = t1; t1 = t2; t2 = tmp; tmp = s1; s1 = s2; s2 = tmp; }
       if (t1 > tmin) { tmin = t1; side = s1; }
       if (t2 < tmax) tmax = t2;
       return tmin <= tmax;
     };
-    if (!checkAxis(ox, dx, x0, x1, 0)) return null;
-    if (!checkAxis(oy, dy, y0, y1, 2)) return null;
-    if (!checkAxis(oz, dz, z0, z1, 4)) return null;
+    if (!axis(ox, dx, x0, x1, 0)) return null;
+    if (!axis(oy, dy, y0, y1, 2)) return null;
+    if (!axis(oz, dz, z0, z1, 4)) return null;
     if (tmax < 0 || tmin < 0.01) return null;
-    return { t: tmin, side }; // side: 0=-x, 1=+x, 2=-y, 3=+y, 4=-z, 5=+z
+    const normals = [[-1,0,0],[1,0,0],[0,-1,0],[0,1,0],[0,0,-1],[0,0,1]];
+    return { t: tmin, side, n: normals[side] };
+  }
+
+  function rayRotatedBox(ox, oy, oz, dx, dy, dz, cx, cy, cz, hx, hy, hz, yaw) {
+    const c = Math.cos(-yaw), s = Math.sin(-yaw);
+    const tx = ox - cx, ty = oy - cy, tz = oz - cz;
+    const lox = tx * c - tz * s, loz = tx * s + tz * c;
+    const ldx = dx * c - dz * s, ldz = dx * s + dz * c;
+    const res = rayBox(lox, ty, loz, ldx, dy, ldz, -hx, -hy, -hz, hx, hy, hz);
+    if (!res) return null;
+    const c2 = Math.cos(yaw), s2 = Math.sin(yaw);
+    return {
+      t: res.t,
+      n: [res.n[0] * c2 - res.n[2] * s2, res.n[1], res.n[0] * s2 + res.n[2] * c2],
+      lx: lox + ldx * res.t, ly: ty + dy * res.t, lz: loz + ldz * res.t,
+      side: res.side
+    };
+  }
+
+  // Yêu cầu (dx, dy, dz) đã được chuẩn hóa đơn vị
+  function rayCylinderY(ox, oy, oz, dx, dy, dz, cx, y0, y1, cz, rad) {
+    const rx = ox - cx, rz = oz - cz;
+    const a = dx * dx + dz * dz;
+    const b = 2 * (rx * dx + rz * dz);
+    const c = rx * rx + rz * rz - rad * rad;
+    let bestT = 1e9, hitNormal = null, side = 0;
+    if (a > 1e-8) {
+      const disc = b * b - 4 * a * c;
+      if (disc >= 0) {
+        const t = (-b - Math.sqrt(disc)) / (2 * a);
+        if (t > 0.01) {
+          const hy = oy + dy * t;
+          if (hy >= y0 && hy <= y1) {
+            bestT = t;
+            hitNormal = [(ox + dx * t - cx) / rad, 0, (oz + dz * t - cz) / rad];
+          }
+        }
+      }
+    }
+    if (Math.abs(dy) > 1e-8) {
+      for (const [yc, ny, sd] of [[y1, 1, 1], [y0, -1, 2]]) {
+        const t = (yc - oy) / dy;
+        if (t > 0.01 && t < bestT) {
+          const hx = ox + dx * t - cx, hz = oz + dz * t - cz;
+          if (hx * hx + hz * hz <= rad * rad) {
+            bestT = t; hitNormal = [0, ny, 0]; side = sd;
+          }
+        }
+      }
+    }
+    return hitNormal ? { t: bestT, n: hitNormal, side } : null;
+  }
+
+  function raySphere(ox, oy, oz, dx, dy, dz, cx, cy, cz, rad) {
+    const rx = ox - cx, ry = oy - cy, rz = oz - cz;
+    const b = rx * dx + ry * dy + rz * dz;
+    const c = rx * rx + ry * ry + rz * rz - rad * rad;
+    const disc = b * b - c;
+    if (disc < 0) return null;
+    const t = -b - Math.sqrt(disc);
+    if (t <= 0.01) return null;
+    return { t, n: [(ox + dx * t - cx) / rad, (oy + dy * t - cy) / rad, (oz + dz * t - cz) / rad] };
+  }
+
+  function rayEllipsoid(ox, oy, oz, dx, dy, dz, cx, cy, cz, rx, ry, rz) {
+    const lox = (ox - cx) / rx, loy = (oy - cy) / ry, loz = (oz - cz) / rz;
+    const ldx = dx / rx, ldy = dy / ry, ldz = dz / rz;
+    const a = ldx * ldx + ldy * ldy + ldz * ldz;
+    const b = lox * ldx + loy * ldy + loz * ldz;
+    const c = lox * lox + loy * loy + loz * loz - 1.0;
+    const disc = b * b - a * c;
+    if (disc < 0) return null;
+    const t = (-b - Math.sqrt(disc)) / a;
+    if (t <= 0.01) return null;
+    const nx = (lox + ldx * t) / rx, ny = (loy + ldy * t) / ry, nz = (loz + ldz * t) / rz;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    return { t, n: [nx / len, ny / len, nz / len], ly: loy + ldy * t };
+  }
+
+  function rayCapsule(ox, oy, oz, dx, dy, dz, ax, ay, az, bx, by, bz, r) {
+    const bax = bx - ax, bay = by - ay, baz = bz - az;
+    const oax = ox - ax, oay = oy - ay, oaz = oz - az;
+    const baba = bax * bax + bay * bay + baz * baz;
+    const bard = bax * dx + bay * dy + baz * dz;
+    const baoa = bax * oax + bay * oay + baz * oaz;
+    const rdoa = dx * oax + dy * oay + dz * oaz;
+    const oaoa = oax * oax + oay * oay + oaz * oaz;
+
+    const a = baba - bard * bard;
+    let b = baba * rdoa - baoa * bard;
+    let c = baba * oaoa - baoa * baoa - r * r * baba;
+    let h = b * b - a * c;
+    if (h >= 0.0) {
+      const t = (-b - Math.sqrt(h)) / a;
+      const y = baoa + t * bard;
+      if (y > 0.0 && y < baba) {
+        if (t <= 0.01) return null;
+        const u = y / baba;
+        const hx = oax + dx * t - bax * u;
+        const hy = oay + dy * t - bay * u;
+        const hz = oaz + dz * t - baz * u;
+        const len = Math.hypot(hx, hy, hz) || 1;
+        return { t, n: [hx / len, hy / len, hz / len], u };
+      }
+      const ocx = y <= 0.0 ? oax : ox - bx;
+      const ocy = y <= 0.0 ? oay : oy - by;
+      const ocz = y <= 0.0 ? oaz : oz - bz;
+      b = dx * ocx + dy * ocy + dz * ocz;
+      c = ocx * ocx + ocy * ocy + ocz * ocz - r * r;
+      h = b * b - c;
+      if (h > 0.0) {
+        const tCap = -b - Math.sqrt(h);
+        if (tCap > 0.01) {
+          return { t: tCap, n: [(ocx + dx * tCap) / r, (ocy + dy * tCap) / r, (ocz + dz * tCap) / r], u: y <= 0 ? 0 : 1 };
+        }
+      }
+    }
+    return null;
   }
 
   function setPixel(buf, x, y, r, g, b, a = 255) {
@@ -319,15 +441,6 @@
     const i = (iy * W + ix) * 4;
     buf[i] = clamp(r, 0, 255); buf[i + 1] = clamp(g, 0, 255);
     buf[i + 2] = clamp(b, 0, 255); buf[i + 3] = clamp(a, 0, 255);
-  }
-
-  function blendPixel(buf, x, y, r, g, b, alpha01) {
-    const ix = x | 0, iy = y | 0;
-    if (ix < 0 || ix >= W || iy < 0 || iy >= H) return;
-    const i = (iy * W + ix) * 4;
-    buf[i]     = clamp(lerp(buf[i], r, alpha01), 0, 255);
-    buf[i + 1] = clamp(lerp(buf[i + 1], g, alpha01), 0, 255);
-    buf[i + 2] = clamp(lerp(buf[i + 2], b, alpha01), 0, 255);
   }
 
   function drawCircle(buf, cx, cy, rad, r, g, b, metaArr = null, maskArr = null) {
@@ -346,13 +459,24 @@
     }
   }
 
-  function drawEllipse(buf, cx, cy, rx, ry, r, g, b, metaArr = null, fn = null, maskArr = null) {
+  function drawRect(buf, x0, y0, w, h, r, g, b, metaArr = null, maskArr = null) {
+    const xe = (x0 + w) | 0, ye = (y0 + h) | 0;
+    for (let y = y0 | 0; y < ye; y++) {
+      for (let x = x0 | 0; x < xe; x++) {
+        if (x < 0 || x >= W || y < 0 || y >= H) continue;
+        if (maskArr && !maskArr[y * W + x]) continue;
+        setPixel(buf, x, y, r, g, b, 255);
+        if (metaArr) setPixel(metaBuf, x, y, metaArr[0], metaArr[1], metaArr[2], metaArr[3]);
+      }
+    }
+  }
+
+  function drawEllipse(buf, cx, cy, rx, ry, r, g, b, metaArr = null, fn = null) {
     const x0 = Math.floor(cx - rx), x1 = Math.ceil(cx + rx);
     const y0 = Math.floor(cy - ry), y1 = Math.ceil(cy + ry);
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         if (x < 0 || x >= W || y < 0 || y >= H) continue;
-        if (maskArr && !maskArr[y * W + x]) continue;
         const nx = (x - cx) / rx, ny = (y - cy) / ry;
         if (nx * nx + ny * ny <= 1.0) {
           if (fn) {
@@ -368,179 +492,289 @@
     }
   }
 
-  function drawRoundBox2D(buf, x0, y0, w, h, rad, r, g, b, metaArr = null, shadeFn = null, maskArr = null) {
-    const xe = Math.ceil(x0 + w), ye = Math.ceil(y0 + h);
-    for (let y = Math.floor(y0); y <= ye; y++) {
-      for (let x = Math.floor(x0); x <= xe; x++) {
-        if (x < 0 || x >= W || y < 0 || y >= H) continue;
-        if (maskArr && !maskArr[y * W + x]) continue;
-        const dx = Math.max(x0 + rad - x, 0, x - (x0 + w - rad));
-        const dy = Math.max(y0 + rad - y, 0, y - (y0 + h - rad));
-        if (dx * dx + dy * dy <= rad * rad) {
-          const u = (x - x0) / w, v = (y - y0) / h;
-          let cr = r, cg = g, cb = b;
-          if (shadeFn) {
-            const s = shadeFn(x, y, u, v);
-            cr = s[0]; cg = s[1]; cb = s[2];
-          } else {
-            const sh = 1.10 - u * 0.15 - v * 0.22;
-            cr *= sh; cg *= sh; cb *= sh;
-          }
-          setPixel(buf, x, y, cr, cg, cb, 255);
-          if (metaArr) setPixel(metaBuf, x, y, metaArr[0], metaArr[1], metaArr[2], metaArr[3]);
-        }
-      }
-    }
-  }
-
-  function drawSoftShadow(cx, cy, rx, ry, strength = 0.45) {
-    const x0 = Math.floor(cx - rx), x1 = Math.ceil(cx + rx);
-    const y0 = Math.floor(cy - ry), y1 = Math.ceil(cy + ry);
-    for (let y = y0; y <= y1; y++) {
-      for (let x = x0; x <= x1; x++) {
-        if (x < 0 || x >= W || y < 0 || y >= H) continue;
-        const d2 = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2;
-        if (d2 < 1.0) {
-          const a = Math.pow(1 - d2, 1.5) * strength;
-          blendPixel(albedoBuf, x, y, 12, 9, 11, a);
-        }
-      }
-    }
-  }
-
-  function drawRect(buf, x0, y0, w, h, r, g, b, metaArr = null, maskArr = null) {
-    const xe = (x0 + w) | 0, ye = (y0 + h) | 0;
-    for (let y = y0 | 0; y < ye; y++) {
-      for (let x = x0 | 0; x < xe; x++) {
-        if (x < 0 || x >= W || y < 0 || y >= H) continue;
-        if (maskArr && !maskArr[y * W + x]) continue;
-        setPixel(buf, x, y, r, g, b, 255);
-        if (metaArr) setPixel(metaBuf, x, y, metaArr[0], metaArr[1], metaArr[2], metaArr[3]);
-      }
-    }
-  }
-
-  // Tâm lửa nằm thụt sâu bên trong hốc lò sưởi 3D
-  const FIRE_3D = { x: -0.70, y: 0.22, z: 1.06 };
+  // Tâm lửa & củi nằm ngay chính giữa tầm nhìn hốc lò sưởi
+  const FIRE_3D = { x: -0.60, y: 0.24, z: 1.04 };
   const FIRE_SCREEN = project3D(FIRE_3D.x, FIRE_3D.y, FIRE_3D.z);
-  const TREE_TOP_3D = { x: -0.04, y: 1.72, z: 1.56 };
+  const LANTERN_3D = { x: -0.43, y: 0.14, z: 0.28 }; // Đặt cạnh bệ đá lò sưởi, không bị hộp quà che!
+  const LANTERN_SCREEN = project3D(LANTERN_3D.x, LANTERN_3D.y, LANTERN_3D.z);
+  const TREE_TOP_3D = { x: -0.02, y: 1.66, z: 1.48 };
   const STAR_SCREEN = project3D(TREE_TOP_3D.x, TREE_TOP_3D.y, TREE_TOP_3D.z);
 
   const BULBS = [];
-  const CEIL_PEARLS = [];
   const BULB_COLORS = [
-    [255, 82, 54], [255, 208, 86], [82, 224, 124], [102, 184, 255], [255, 152, 74]
+    [255, 82, 54], [255, 212, 82], [82, 228, 128], [102, 188, 255], [255, 152, 74]
   ];
 
   function buildBulbPath() {
-    // 22 bóng chạy dọc dây thông trên bệ lò sưởi
     for (let i = 0; i < 22; i++) {
       const f = i / 21;
-      const wz = lerp(0.38, 1.62, f);
-      const wy = 0.86 - Math.abs(Math.sin(f * Math.PI * 3.0)) * 0.052;
-      const p = project3D(X_LEFT + 0.16, wy, wz);
+      const wz = lerp(0.50, 1.46, f);
+      const wy = 0.89 - Math.abs(Math.sin(f * Math.PI * 2.0)) * 0.035;
+      const p = project3D(CHIM_X + 0.11, wy, wz);
       BULBS.push({ x: p[0], y: p[1], col: BULB_COLORS[i % BULB_COLORS.length] });
     }
-    // 66 bóng quấn xoắn ốc quanh cây thông Noel
     for (let i = 0; i < 66; i++) {
       const f = i / 65;
-      const wy = lerp(0.30, 1.64, f);
-      const radius = lerp(0.42, 0.045, Math.pow(f, 0.88));
+      const wy = lerp(0.30, 1.58, f);
+      const radius = lerp(0.39, 0.045, Math.pow(f, 0.88));
       const angle = f * Math.PI * 11.0 - 0.3;
       const wx = TREE_TOP_3D.x + Math.cos(angle) * radius;
-      const wz = TREE_TOP_3D.z + Math.sin(angle) * radius * 0.52;
+      const wz = TREE_TOP_3D.z + Math.sin(angle) * radius * 0.55;
       const p = project3D(wx, wy, wz);
       BULBS.push({ x: p[0], y: p[1], col: BULB_COLORS[(i + 2) % BULB_COLORS.length] });
     }
   }
 
+  const GIFTS_3D = [
+    { cx: -0.26, cy: 0.09, cz: 1.24, hx: 0.11, hy: 0.09, hz: 0.10, yaw: 0.25,  c: [192, 38, 40],  rib: [242, 202, 78] },
+    { cx: 0.00,  cy: 0.08, cz: 1.18, hx: 0.10, hy: 0.08, hz: 0.09, yaw: -0.18, c: [44, 108, 184], rib: [245, 236, 215] },
+    { cx: 0.26,  cy: 0.095,cz: 1.28, hx: 0.11, hy: 0.095,hz: 0.10, yaw: 0.40,  c: [216, 158, 46], rib: [192, 34, 38] },
+    { cx: -0.22, cy: 0.085,cz: -0.18,hx: 0.10, hy: 0.085,hz: 0.09, yaw: -0.35, c: [42, 138, 76],  rib: [232, 54, 52] },
+    { cx: 0.94,  cy: 0.08, cz: -0.14,hx: 0.105,hy: 0.08, hz: 0.095,yaw: 0.32,  c: [188, 42, 56],  rib: [248, 214, 96] },
+    { cx: 1.14,  cy: 0.065,cz: 0.02, hx: 0.08, hy: 0.065,hz: 0.08, yaw: -0.28, c: [64, 96, 186],  rib: [244, 200, 82] },
+    { cx: 0.78,  cy: 0.055,cz: -0.26,hx: 0.075,hy: 0.055,hz: 0.075,yaw: 0.55,  c: [224, 166, 52], rib: [180, 38, 44] }
+  ];
+
+  const BAUBLES_FLOOR_3D = [
+    { cx: -0.02, cy: 0.035, cz: -0.26, r: 0.035, c: [224, 46, 52] },
+    { cx: 0.08,  cy: 0.03,  cz: -0.30, r: 0.030, c: [242, 198, 68] },
+    { cx: 0.58,  cy: 0.035, cz: -0.24, r: 0.035, c: [54, 152, 224] },
+    { cx: 0.65,  cy: 0.028, cz: -0.16, r: 0.028, c: [66, 178, 92] }
+  ];
+
+  // Các bộ phận hình học 3D của tượng Đầu Con Hươu nhô ra ngoài tường lò sưởi
+  const DEER_CAPS = [
+    { id: "neck",  a: [-0.47, 1.14, 1.00], b: [-0.33, 1.32, 0.97], r: 0.066 },
+    { id: "snout", a: [-0.30, 1.34, 0.96], b: [-0.21, 1.29, 0.92], r: 0.036 },
+    { id: "earL",  a: [-0.34, 1.38, 1.02], b: [-0.36, 1.47, 1.11], r: 0.020 },
+    { id: "earR",  a: [-0.33, 1.38, 0.92], b: [-0.34, 1.47, 0.83], r: 0.020 },
+    // Cặp sừng hươu 3D phân nhiều nhánh đối xứng!
+    { id: "ant1",  a: [-0.33, 1.40, 0.94], b: [-0.28, 1.54, 0.86], r: 0.013 },
+    { id: "ant2",  a: [-0.28, 1.54, 0.86], b: [-0.30, 1.69, 0.88], r: 0.010 },
+    { id: "ant3",  a: [-0.31, 1.46, 0.91], b: [-0.21, 1.52, 0.86], r: 0.009 },
+    { id: "ant4",  a: [-0.28, 1.56, 0.86], b: [-0.21, 1.65, 0.81], r: 0.008 },
+    { id: "ant5",  a: [-0.34, 1.40, 1.02], b: [-0.31, 1.54, 1.12], r: 0.013 },
+    { id: "ant6",  a: [-0.31, 1.54, 1.12], b: [-0.33, 1.70, 1.13], r: 0.010 },
+    { id: "ant7",  a: [-0.32, 1.46, 1.06], b: [-0.23, 1.53, 1.09], r: 0.009 },
+    { id: "ant8",  a: [-0.31, 1.56, 1.12], b: [-0.24, 1.66, 1.16], r: 0.008 }
+  ];
+
   function buildRoomScene() {
     buildBulbPath();
 
-    // --- BƯỚC A: Raycast 3D chuẩn vật lý (Sàn, Tường, Hốc lò sưởi lõm, Xà trần, Kệ sách 3D) ---
+    const chairYaw = -0.24;
+    const chairC = { x: 1.16, z: 1.24 };
+    const tblC   = { x: 1.46, z: 0.72 };
+
+    // --- BƯỚC A: Raycast 3D toàn cảnh ---
     for (let py = 0; py < H; py++) {
       for (let px = 0; px < W; px++) {
         const u = (px + 0.5) / W;
         const v = (py + 0.5) / H;
-        const rdx = (u - 0.5) / (FOV * 0.5);
-        const rdy = (HORIZON_Y - v) / (FOV * 0.5);
-        const rdz = 1.0;
+        const rawDx = (u - 0.5) / (FOV * 0.5);
+        const rawDy = (HORIZON_Y - v) / (FOV * 0.5);
+        const rawDz = 1.0;
+        const rLen = Math.hypot(rawDx, rawDy, rawDz);
+        const rdx = rawDx / rLen, rdy = rawDy / rLen, rdz = rawDz / rLen;
 
-        let bestT = 1e9, hit = "back", hitSide = 0, inFirebox = 0;
+        let bestT = 1e9, hit = "back", hitNormal = [0, 0, -1], inFirebox = 0;
+        let hitObj = null, hitLocal = null;
 
         // 1. Sàn gỗ
         if (rdy < -0.001) {
           const t = (0 - CAM.y) / rdy;
-          if (t > 0 && t < bestT) { bestT = t; hit = "floor"; }
+          if (t > 0 && t < bestT) { bestT = t; hit = "floor"; hitNormal = [0, 1, 0]; }
         }
         // 2. Trần nhà
         if (rdy > 0.001) {
           const t = (Y_CEIL - CAM.y) / rdy;
-          if (t > 0 && t < bestT) { bestT = t; hit = "ceil"; }
+          if (t > 0 && t < bestT) { bestT = t; hit = "ceil"; hitNormal = [0, -1, 0]; }
         }
-        // 3. Tường gạch trái + Hốc lò sưởi lõm 3D
+        // 3. Tường gạch trái + Khối ống khói nhô ra 3D + Hốc lò sưởi lõm MỞ THÔNG
         if (rdx < -0.001) {
-          // Kiểm tra cổng vào hốc lò sưởi tại mặt phẳng FB_X_FRONT
-          const tPortal = (FB_X_FRONT - CAM.x) / rdx;
-          const pyP = CAM.y + rdy * tPortal;
-          const pzP = CAM.z + rdz * tPortal;
-          if (tPortal > 0 && pyP >= FB_Y0 && pyP <= FB_Y1 && pzP >= FB_Z0 && pzP <= FB_Z1) {
-            // Tia đi xuyên vào trong hốc lò! Dò giao điểm với 5 mặt bên trong hốc lò
-            let tInner = 1e9, innerFace = "back";
-            const tBack = (FB_X_BACK - CAM.x) / rdx;
-            if (tBack > tPortal && tBack < tInner) { tInner = tBack; innerFace = "fb_back"; }
-            if (rdz > 0.001) {
-              const tZ1 = (FB_Z1 - CAM.z) / rdz;
-              if (tZ1 > tPortal && tZ1 < tInner) { tInner = tZ1; innerFace = "fb_side"; }
+          const tChim = (CHIM_X - CAM.x) / rdx;
+          const cyP = CAM.y + rdy * tChim, czP = CAM.z + rdz * tChim;
+          let hitChim = false;
+          if (tChim > 0 && czP >= 0.48 && czP <= 1.48 && cyP >= 0 && cyP <= Y_CEIL) {
+            hitChim = true;
+            if (cyP >= FB_Y0 && cyP <= FB_Y1 && czP >= FB_Z0 && czP <= FB_Z1) {
+              // Tia lọt vào trong hốc lò sưởi!
+              let tIn = 1e9, iFace = "", iN = [1, 0, 0];
+              const tB = (FB_X_BACK - CAM.x) / rdx;
+              if (tB > tChim && tB < tIn) { tIn = tB; iFace = "fb_back"; iN = [1, 0, 0]; }
+              if (rdz > 0.001) {
+                const tZ = (FB_Z1 - CAM.z) / rdz;
+                if (tZ > tChim && tZ < tIn) { tIn = tZ; iFace = "fb_side"; iN = [0, 0, -1]; }
+              }
+              if (rdy > 0.001) {
+                const tY1 = (FB_Y1 - CAM.y) / rdy;
+                if (tY1 > tChim && tY1 < tIn) { tIn = tY1; iFace = "fb_ceil"; iN = [0, -1, 0]; }
+              }
+              if (rdy < -0.001) {
+                const tY0 = (FB_Y0 - CAM.y) / rdy;
+                if (tY0 > tChim && tY0 < tIn) { tIn = tY0; iFace = "fb_floor"; iN = [0, 1, 0]; }
+              }
+              if (tIn < bestT) { bestT = tIn; hit = iFace; hitNormal = iN; inFirebox = 1; }
+            } else {
+              if (tChim < bestT) { bestT = tChim; hit = "chimney"; hitNormal = [1, 0, 0]; inFirebox = 0; }
             }
-            if (rdy > 0.001) {
-              const tY1 = (FB_Y1 - CAM.y) / rdy;
-              if (tY1 > tPortal && tY1 < tInner) { tInner = tY1; innerFace = "fb_ceil"; }
-            }
-            if (rdy < -0.001) {
-              const tY0 = (FB_Y0 - CAM.y) / rdy;
-              if (tY0 > tPortal && tY0 < tInner) { tInner = tY0; innerFace = "fb_floor"; }
-            }
-            if (tInner < bestT) {
-              bestT = tInner; hit = innerFace; inFirebox = 1;
-            }
-          } else {
-            // Mặt trụ gạch lò sưởi hơi nhô nhẹ hoặc tường trái phẳng
+          }
+          // CHỈ kiểm tra tường X_LEFT nếu tia KHÔNG rơi vào mặt ống khói/hốc lò sưởi!
+          if (!hitChim) {
             const tLeft = (X_LEFT - CAM.x) / rdx;
-            if (tLeft > 0 && tLeft < bestT) { bestT = tLeft; hit = "left"; }
-            if (tPortal > 0 && tPortal < bestT && pzP >= 0.44 && pzP <= 1.60 && pyP >= 0 && pyP <= Y_CEIL) {
-              bestT = tPortal; hit = "chimney";
-            }
+            if (tLeft > 0 && tLeft < bestT) { bestT = tLeft; hit = "left"; hitNormal = [1, 0, 0]; inFirebox = 0; }
           }
         }
         // 4. Tường sau
         {
           const t = (Z_BACK - CAM.z) / rdz;
-          if (t > 0 && t < bestT) { bestT = t; hit = "back"; }
+          if (t > 0 && t < bestT) { bestT = t; hit = "back"; hitNormal = [0, 0, -1]; inFirebox = 0; }
         }
 
-        // 5. Các khối 3D: Bệ đá chân lò sưởi, Bệ gỗ lò sưởi, 3 Xà gỗ trần, Kệ sách phải
-        const boxes = [
-          { id: "hearth",   b: [X_LEFT - 0.02, 0.00, 0.40, X_LEFT + 0.22, 0.065, 1.64] },
-          { id: "mantel",   b: [X_LEFT - 0.02, 0.84, 0.36, X_LEFT + 0.18, 0.94, 1.66] },
-          { id: "corbelL",  b: [X_LEFT - 0.02, 0.72, 0.46, X_LEFT + 0.12, 0.84, 0.58] },
-          { id: "corbelR",  b: [X_LEFT - 0.02, 0.72, 1.44, X_LEFT + 0.12, 0.84, 1.56] },
-          { id: "beam1",    b: [X_LEFT, 1.84, 0.86, 2.75, 1.96, 0.96] },
-          { id: "beam2",    b: [X_LEFT, 1.84, 1.32, 2.75, 1.96, 1.42] },
-          { id: "beam3",    b: [X_LEFT, 1.84, 1.78, 2.75, 1.96, 1.92] },
-          { id: "bookSide", b: [2.10, 0.00, 1.58, 2.16, 1.76, 1.92] },
-          { id: "bookTop",  b: [2.10, 1.70, 1.56, 2.85, 1.77, 1.92] }
+        // 5. Các khối kiến trúc 3D (chú ý chimSide chỉ lấy phần trụ gạch gần z=0.48..0.64 để KHÔNG che hốc lò!)
+        const archBoxes = [
+          { id: "chimSide", b: [X_LEFT, 0.0, 0.48, CHIM_X, Y_CEIL, FB_Z0] },
+          { id: "hearth",   b: [X_LEFT, 0.0, 0.42, CHIM_X + 0.16, 0.07, 1.56] },
+          { id: "mantel",   b: [X_LEFT, 0.80, 0.42, CHIM_X + 0.12, 0.90, 1.56] },
+          { id: "corbelL",  b: [CHIM_X, 0.68, 0.50, CHIM_X + 0.07, 0.80, 0.62] },
+          { id: "corbelR",  b: [CHIM_X, 0.68, 1.36, CHIM_X + 0.07, 0.80, 1.48] },
+          { id: "plaque",   b: [CHIM_X, 0.98, 0.72, CHIM_X + 0.025, 1.58, 1.26] },
+          { id: "beam1",    b: [X_LEFT, 1.82, 0.82, 2.80, 1.94, 0.94] },
+          { id: "beam2",    b: [X_LEFT, 1.82, 1.30, 2.80, 1.94, 1.42] },
+          { id: "beam3",    b: [X_LEFT, 1.82, 1.78, 2.80, 1.94, 1.92] },
+          { id: "bookSide", b: [2.10, 0.00, 1.56, 2.17, 1.76, 1.92] },
+          { id: "bookTop",  b: [2.10, 1.70, 1.54, 2.88, 1.77, 1.92] }
         ];
-        for (const obj of boxes) {
+        for (const obj of archBoxes) {
           const b = obj.b;
           const res = rayBox(CAM.x, CAM.y, CAM.z, rdx, rdy, rdz, b[0], b[1], b[2], b[3], b[4], b[5]);
           if (res && res.t < bestT) {
-            bestT = res.t; hit = obj.id; hitSide = res.side; inFirebox = 0;
+            bestT = res.t; hit = obj.id; hitNormal = res.n; inFirebox = 0;
+          }
+        }
+
+        // 6. Củi 3D xếp chéo BÊN TRONG hốc lò sưởi!
+        if (inFirebox) {
+          const logs = [
+            { cx: -0.60, cy: 0.12, cz: 0.98, hx: 0.046, hy: 0.044, hz: 0.19, yaw: 0.14 },
+            { cx: -0.58, cy: 0.17, cz: 1.05, hx: 0.042, hy: 0.038, hz: 0.17, yaw: -0.42 },
+            { cx: -0.63, cy: 0.19, cz: 1.00, hx: 0.036, hy: 0.034, hz: 0.15, yaw: 0.48 }
+          ];
+          for (const lg of logs) {
+            const res = rayRotatedBox(CAM.x, CAM.y, CAM.z, rdx, rdy, rdz, lg.cx, lg.cy, lg.cz, lg.hx, lg.hy, lg.hz, lg.yaw);
+            if (res && res.t < bestT) {
+              bestT = res.t; hit = "log3d"; hitNormal = res.n; hitLocal = res;
+            }
+          }
+        }
+
+        // 7. Tượng ĐẦU HƯƠU 3D THẬT nhô ra khỏi tường (Hộp sọ + Cổ + Mõm + Mũi + Mắt + Sừng phân nhánh!)
+        if (u < 0.42 && v < 0.46) {
+          const headRes = rayEllipsoid(CAM.x, CAM.y, CAM.z, rdx, rdy, rdz, -0.32, 1.35, 0.97, 0.068, 0.060, 0.052);
+          if (headRes && headRes.t < bestT) { bestT = headRes.t; hit = "deerFur"; hitNormal = headRes.n; inFirebox = 0; }
+
+          const noseRes = raySphere(CAM.x, CAM.y, CAM.z, rdx, rdy, rdz, -0.195, 1.285, 0.915, 0.022);
+          if (noseRes && noseRes.t < bestT) { bestT = noseRes.t; hit = "deerNose"; hitNormal = noseRes.n; inFirebox = 0; }
+
+          const eyeR = raySphere(CAM.x, CAM.y, CAM.z, rdx, rdy, rdz, -0.275, 1.365, 0.922, 0.014);
+          if (eyeR && eyeR.t < bestT) { bestT = eyeR.t; hit = "deerEye"; hitNormal = eyeR.n; inFirebox = 0; }
+
+          const eyeL = raySphere(CAM.x, CAM.y, CAM.z, rdx, rdy, rdz, -0.275, 1.365, 1.018, 0.014);
+          if (eyeL && eyeL.t < bestT) { bestT = eyeL.t; hit = "deerEye"; hitNormal = eyeL.n; inFirebox = 0; }
+
+          for (let ci = 0; ci < DEER_CAPS.length; ci++) {
+            const dc = DEER_CAPS[ci];
+            const res = rayCapsule(CAM.x, CAM.y, CAM.z, rdx, rdy, rdz, dc.a[0], dc.a[1], dc.a[2], dc.b[0], dc.b[1], dc.b[2], dc.r);
+            if (res && res.t < bestT) {
+              bestT = res.t;
+              hitNormal = res.n;
+              hitObj = res;
+              if (dc.id.startsWith("ant")) hit = "deerAntler";
+              else if (dc.id === "neck") hit = "deerNeck";
+              else if (dc.id === "earL" || dc.id === "earR") hit = "deerEar";
+              else hit = "deerFur";
+              inFirebox = 0;
+            }
+          }
+        }
+
+        // 8. Ghế bành 3D xoay góc (-14°)
+        if (u > 0.44 && u < 0.88 && v > 0.34 && v < 0.72) {
+          const chairParts = [
+            { id: "chBack",  cx: 0,    cy: 0.44, cz: 0.24,  hx: 0.32, hy: 0.36, hz: 0.08 },
+            { id: "chSeat",  cx: 0,    cy: 0.18, cz: -0.02, hx: 0.30, hy: 0.10, hz: 0.25 },
+            { id: "chArmL",  cx: -0.30,cy: 0.28, cz: 0.00,  hx: 0.08, hy: 0.18, hz: 0.26 },
+            { id: "chArmR",  cx: 0.30, cy: 0.28, cz: 0.00,  hx: 0.08, hy: 0.18, hz: 0.26 },
+            { id: "chPlaid", cx: 0.22, cy: 0.34, cz: -0.04, hx: 0.13, hy: 0.17, hz: 0.16 },
+            { id: "chLegFL", cx: -0.26,cy: 0.04, cz: -0.20, hx: 0.03, hy: 0.04, hz: 0.03 },
+            { id: "chLegFR", cx: 0.26, cy: 0.04, cz: -0.20, hx: 0.03, hy: 0.04, hz: 0.03 },
+            { id: "chLegBL", cx: -0.26,cy: 0.04, cz: 0.22,  hx: 0.03, hy: 0.04, hz: 0.03 },
+            { id: "chLegBR", cx: 0.26, cy: 0.04, cz: 0.22,  hx: 0.03, hy: 0.04, hz: 0.03 }
+          ];
+          const cosY = Math.cos(chairYaw), sinY = Math.sin(chairYaw);
+          for (const cp of chairParts) {
+            const wx = chairC.x + cp.cx * cosY - cp.cz * sinY;
+            const wz = chairC.z + cp.cx * sinY + cp.cz * cosY;
+            const res = rayRotatedBox(CAM.x, CAM.y, CAM.z, rdx, rdy, rdz, wx, cp.cy, wz, cp.hx, cp.hy, cp.hz, chairYaw);
+            if (res && res.t < bestT) {
+              bestT = res.t; hit = cp.id; hitNormal = res.n; hitLocal = res; inFirebox = 0;
+            }
+          }
+        }
+
+        // 9. Bàn trà tròn 3D + Đĩa + Cốc cacao + Bánh quy
+        if (u > 0.68 && v > 0.42 && v < 0.80) {
+          const cyls = [
+            { id: "tblTop",    cx: tblC.x, y0: 0.38, y1: 0.42, cz: tblC.z, r: 0.23 },
+            { id: "tblStem",   cx: tblC.x, y0: 0.03, y1: 0.38, cz: tblC.z, r: 0.035 },
+            { id: "tblBase",   cx: tblC.x, y0: 0.00, y1: 0.03, cz: tblC.z, r: 0.12 },
+            { id: "saucer",    cx: tblC.x - 0.05, y0: 0.42, y1: 0.435, cz: tblC.z - 0.02, r: 0.075 },
+            { id: "mug",       cx: tblC.x - 0.05, y0: 0.435,y1: 0.51,  cz: tblC.z - 0.02, r: 0.042 },
+            { id: "cookiePlt", cx: tblC.x + 0.09, y0: 0.42, y1: 0.432, cz: tblC.z + 0.04, r: 0.062 }
+          ];
+          for (const cy of cyls) {
+            const res = rayCylinderY(CAM.x, CAM.y, CAM.z, rdx, rdy, rdz, cy.cx, cy.y0, cy.y1, cy.cz, cy.r);
+            if (res && res.t < bestT) {
+              bestT = res.t; hit = cy.id; hitNormal = res.n; hitObj = cy; inFirebox = 0;
+            }
+          }
+        }
+
+        // 10. Đèn lồng đồng đặt bên cạnh bệ đá lò sưởi (rõ nét, không bị che)
+        if (u < 0.30 && v > 0.48 && v < 0.80) {
+          const lantParts = [
+            { id: "lantBase", cx: LANTERN_3D.x, y0: 0.00, y1: 0.04, cz: LANTERN_3D.z, r: 0.078 },
+            { id: "lantGlass",cx: LANTERN_3D.x, y0: 0.04, y1: 0.20, cz: LANTERN_3D.z, r: 0.062 },
+            { id: "lantCap",  cx: LANTERN_3D.x, y0: 0.20, y1: 0.24, cz: LANTERN_3D.z, r: 0.082 }
+          ];
+          for (const lp of lantParts) {
+            const res = rayCylinderY(CAM.x, CAM.y, CAM.z, rdx, rdy, rdz, lp.cx, lp.y0, lp.y1, lp.cz, lp.r);
+            if (res && res.t < bestT) {
+              bestT = res.t; hit = lp.id; hitNormal = res.n; inFirebox = 0;
+            }
+          }
+        }
+
+        // 11. Hộp quà 3D & Trái châu thủy tinh trên sàn
+        if (v > 0.46) {
+          for (let gi = 0; gi < GIFTS_3D.length; gi++) {
+            const gf = GIFTS_3D[gi];
+            const res = rayRotatedBox(CAM.x, CAM.y, CAM.z, rdx, rdy, rdz, gf.cx, gf.cy, gf.cz, gf.hx, gf.hy, gf.hz, gf.yaw);
+            if (res && res.t < bestT) {
+              bestT = res.t; hit = "gift3d"; hitNormal = res.n; hitObj = gf; hitLocal = res; inFirebox = 0;
+            }
+          }
+          for (let bi = 0; bi < BAUBLES_FLOOR_3D.length; bi++) {
+            const bf = BAUBLES_FLOOR_3D[bi];
+            const res = raySphere(CAM.x, CAM.y, CAM.z, rdx, rdy, rdz, bf.cx, bf.cy, bf.cz, bf.r);
+            if (res && res.t < bestT) {
+              bestT = res.t; hit = "bauble3d"; hitNormal = res.n; hitObj = bf; inFirebox = 0;
+            }
           }
         }
 
         const idxPix = py * W + px;
-        depthBuf[idxPix] = bestT;
+        depthBuf[idxPix] = bestT * rdz;
         fireboxMask[idxPix] = inFirebox;
 
         const wx = CAM.x + rdx * bestT;
@@ -548,11 +782,11 @@
         const wz = CAM.z + rdz * bestT;
 
         const fx = FIRE_3D.x - wx, fy = FIRE_3D.y - wy, fz = FIRE_3D.z - wz;
-        const distF = Math.hypot(fx, fy, fz);
-        // Suy giảm ánh lửa tự nhiên theo bình phương khoảng cách để tạo chiều sâu cổ điển
-        let fireExpose = clamp(1.18 / (0.48 + distF * distF * 0.42), 0.14, 1.0);
+        const distF = Math.hypot(fx, fy, fz) || 1;
+        const ndotl = clamp((hitNormal[0] * fx + hitNormal[1] * fy + hitNormal[2] * fz) / distF, 0.0, 1.0);
+        let fireExpose = clamp((0.35 + 0.85 * ndotl) * (1.25 / (0.45 + distF * distF * 0.40)), 0.12, 1.0);
 
-        const mx = 1.32 - wx, my = 1.25 - wy, mz = Z_BACK - wz;
+        const mx = 1.28 - wx, my = 1.25 - wy, mz = Z_BACK - wz;
         const distM = Math.hypot(mx, my, mz);
         let moon = clamp(1.15 / (0.55 + distM * distM * 0.36), 0.06, 1.0);
 
@@ -562,123 +796,209 @@
 
         if (hit === "floor") {
           surfType = 128;
-          const plank = Math.floor(wx / 0.18);
-          const seam = Math.abs((wx / 0.18) - plank - 0.5);
-          const endSeam = Math.abs((((wz + hash01(plank) * 1.1) % 0.72) + 0.72) % 0.72 / 0.72 - 0.5);
+          const plank = Math.floor(wx / 0.16);
+          const seam = Math.abs((wx / 0.16) - plank - 0.5);
+          const endSeam = Math.abs((((wz + hash01(plank) * 1.1) % 0.68) + 0.68) % 0.68 / 0.68 - 0.5);
           const isGap = seam > 0.462 || endSeam > 0.480;
-          const grain = vnoise(wx * 28.0, wz * 7.0);
-          const tone = 0.78 + 0.24 * hash01(plank + 7) + 0.14 * grain;
-          r = isGap ? 38 : 138 * tone;
-          g = isGap ? 22 : 86 * tone;
-          b = isGap ? 14 : 48 * tone;
+          const grain = vnoise(wx * 30.0, wz * 7.0);
+          const tint = hash01(plank + 13);
+          const tone = 0.78 + 0.26 * hash01(plank + 7) + 0.14 * grain;
+          r = isGap ? 34 : (128 + tint * 34) * tone;
+          g = isGap ? 20 : (76 + tint * 24) * tone;
+          b = isGap ? 12 : (42 + tint * 14) * tone;
 
-          const lenL = distF || 1;
-          const lenD = Math.hypot(rdx, rdy, rdz);
-          const hfx = fx / lenL - rdx / lenD, hfy = fy / lenL - rdy / lenD, hfz = fz / lenL - rdz / lenD;
+          const hfx = fx / distF - rdx, hfy = fy / distF - rdy, hfz = fz / distF - rdz;
           const hfLen = Math.hypot(hfx, hfy, hfz) || 1;
           const spec = clamp(hfy / hfLen, 0, 1);
-          const boardGloss = 0.45 + 0.70 * hash01(plank + 3);
+          const boardGloss = 0.45 + 0.72 * hash01(plank + 3);
           const wave = 0.72 + 0.35 * vnoise(wx * 10.0, wz * 30.0);
-          gloss = clamp((isGap ? 0.04 : Math.pow(spec, 2.3) * boardGloss * wave * 0.90) * 255, 0, 255);
+          gloss = clamp((isGap ? 0.04 : Math.pow(spec, 2.2) * boardGloss * wave * 0.92) * 255, 0, 255);
 
-          // Tấm thảm cổ điển dệt tay ở giữa phòng
-          if (wx > -0.34 && wx < 1.18 && wz > 0.10 && wz < 1.44) {
-            surfType = 250; gloss = 6;
-            const ru = (wx + 0.34) / 1.52, rv = (wz - 0.10) / 1.34;
-            const edge = Math.min(ru, 1 - ru, rv, 1 - rv);
-            const weave = (hash2(Math.floor(wx * 140), Math.floor(wz * 140)) - 0.5) * 14;
-            if (edge < 0.032) {
-              r = 216 + weave; g = 196 + weave; b = 152 + weave;
-            } else if (edge < 0.15) {
+          if (wx > -0.36 && wx < 1.24 && wz > -0.18 && wz < 1.42) {
+            surfType = 250; gloss = 8;
+            const ru = (wx + 0.36) / 1.60, rv = (wz + 0.18) / 1.60;
+            const weave = (hash2(Math.floor(wx * 145), Math.floor(wz * 145)) - 0.5) * 14;
+            const edge = Math.min(Math.min(ru, 1 - ru), Math.min(rv, 1 - rv));
+            if (rv < 0.025 || rv > 0.975) {
+              const fringe = Math.sin(wx * 210) > 0;
+              r = fringe ? 236 : 95; g = fringe ? 216 : 62; b = fringe ? 168 : 36;
+            } else if (edge < 0.035) {
+              r = 218 + weave; g = 178 + weave; b = 82 + weave;
+            } else if (edge < 0.135) {
               const pat = (Math.abs(((ru * 14) % 1) - 0.5) + Math.abs(((rv * 14) % 1) - 0.5)) < 0.38;
-              r = (pat ? 220 : 162) + weave; g = (pat ? 198 : 38) + weave; b = (pat ? 152 : 34) + weave;
-            } else if (edge < 0.19) {
-              r = 212 + weave; g = 186 + weave; b = 128 + weave;
+              const alt = ((Math.floor(ru * 14) + Math.floor(rv * 14)) % 2 === 0);
+              if (pat) { r = 232 + weave; g = 214 + weave; b = 172 + weave; }
+              else if (alt) { r = 184 + weave; g = 38 + weave; b = 42 + weave; }
+              else { r = 46 + weave; g = 88 + weave; b = 148 + weave; }
+            } else if (edge < 0.17) {
+              r = 230 + weave; g = 212 + weave; b = 166 + weave;
             } else {
               const cu = Math.abs(ru - 0.5), cv = Math.abs(rv - 0.5), d = cu + cv;
-              if (d < 0.12 || (d > 0.18 && d < 0.23)) {
-                r = d < 0.06 ? 218 + weave : 168 + weave;
-                g = d < 0.06 ? 196 + weave : 42 + weave;
-                b = d < 0.06 ? 148 + weave : 36 + weave;
-              } else {
-                r = 34 + weave; g = 88 + weave; b = 54 + weave;
-              }
+              if (d < 0.07) { r = 232 + weave; g = 186 + weave; b = 76 + weave; }
+              else if (d < 0.13) { r = 188 + weave; g = 42 + weave; b = 44 + weave; }
+              else if (d > 0.17 && d < 0.22) { r = 230 + weave; g = 212 + weave; b = 166 + weave; }
+              else if (d > 0.22 && d < 0.26) { r = 52 + weave; g = 92 + weave; b = 152 + weave; }
+              else { r = 34 + weave; g = 94 + weave; b = 58 + weave; }
             }
           }
         } else if (hit === "ceil") {
           const plank = Math.floor(wz / 0.18), gap = Math.abs((wz / 0.18) - plank - 0.5) > 0.465;
           const grain = vnoise(wx * 20, wz * 9);
-          r = gap ? 46 : 106 + grain * 18;
-          g = gap ? 30 : 74 + grain * 14;
-          b = gap ? 20 : 48 + grain * 10;
-          fireExpose *= 0.65;
+          r = gap ? 42 : 96 + grain * 18; g = gap ? 28 : 66 + grain * 14; b = gap ? 18 : 42 + grain * 10;
+          fireExpose *= 0.60;
         } else if (hit === "beam1" || hit === "beam2" || hit === "beam3") {
           const grain = vnoise(wx * 16, wy * 26 + wz * 12);
-          const shade = hitSide === 2 ? 0.85 : 1.05; // Mặt dưới xà hơi tối ấm
-          r = (86 + grain * 20) * shade; g = (52 + grain * 14) * shade; b = (32 + grain * 9) * shade;
-          fireExpose *= 0.72;
+          const shade = hitNormal[1] < -0.5 ? 0.80 : 1.05;
+          r = (80 + grain * 18) * shade; g = (48 + grain * 12) * shade; b = (28 + grain * 8) * shade;
+          fireExpose *= 0.70;
         } else if (hit === "mantel" || hit === "corbelL" || hit === "corbelR") {
           const grain = vnoise(wz * 22, wy * 18);
-          const shade = hitSide === 3 ? 1.15 : (hitSide === 2 ? 0.72 : 0.96);
-          r = (98 + grain * 18) * shade; g = (58 + grain * 12) * shade; b = (34 + grain * 8) * shade;
-          fireExpose = clamp(fireExpose * 1.15, 0.22, 1.0);
+          const shade = hitNormal[1] > 0.5 ? 1.15 : (hitNormal[1] < -0.5 ? 0.70 : 0.95);
+          r = (94 + grain * 18) * shade; g = (54 + grain * 12) * shade; b = (32 + grain * 8) * shade;
         } else if (hit === "hearth") {
           const stone = vnoise(wz * 18, wx * 18);
-          const shade = hitSide === 3 ? 1.08 : 0.82;
+          const shade = hitNormal[1] > 0.5 ? 1.12 : 0.80;
           r = (92 + stone * 22) * shade; g = (82 + stone * 18) * shade; b = (72 + stone * 16) * shade;
           fireExpose = 1.0;
-        } else if (hit === "bookSide" || hit === "bookTop") {
-          const g1 = vnoise(wz * 20, wy * 20);
-          const shade = hitSide === 0 ? 0.78 : 1.02;
-          r = (88 + g1 * 16) * shade; g = (52 + g1 * 10) * shade; b = (30 + g1 * 7) * shade;
+        } else if (hit === "plaque") {
+          // Tấm khiên gỗ gụ viền đồng thau gắn trên tường gạch
+          const uP = (wz - 0.99) / 0.25;
+          const vP = (wy - 1.28) / 0.28;
+          const shieldD = (uP * uP) + (vP > 0 ? vP * vP : Math.abs(vP) * 0.72);
+          if (shieldD > 1.02) {
+            surfType = 192;
+            const row = Math.floor(wy / 0.095), shift = (row % 2) * 0.11;
+            const col = Math.floor((wz + shift) / 0.22);
+            const bn = hash2(col, row);
+            r = 136 + bn * 30; g = 74 + bn * 20; b = 52 + bn * 14;
+          } else if (shieldD > 0.86) {
+            r = 204; g = 162; b = 68; gloss = 120; // Viền đồng thau
+          } else {
+            const grain = vnoise(wz * 42, wy * 16) * 16;
+            r = 68 + grain; g = 34 + grain * 0.6; b = 22 + grain * 0.4;
+          }
+          fireExpose = clamp(fireExpose * 1.22, 0.28, 1.0);
+        } else if (hit === "deerFur" || hit === "deerNeck" || hit === "deerEar") {
+          // Chiếu sáng khối 3D trực tiếp theo pháp tuyến (lửa hắt từ dưới + ánh phòng từ trước)
+          const diff = clamp(hitNormal[0] * 0.55 - hitNormal[1] * 0.25 - hitNormal[2] * 0.45 + 0.65, 0.28, 1.35);
+          const fur = (hash2(Math.floor(wx * 140), Math.floor(wy * 140 + wz * 140)) - 0.5) * 14;
+          // Lông cổ màu trắng kem đặc trưng của hươu đực (ở mặt trước cổ)
+          const isCreamPatch = hit === "deerNeck" && hitNormal[0] > 0.35 && hitObj.u < 0.72;
+          if (hit === "deerEar" && hitNormal[2] < -0.2) {
+            r = (212 + fur) * diff; g = (158 + fur) * diff; b = (132 + fur) * diff; // Lòng tai hồng ấm
+          } else if (isCreamPatch) {
+            r = (226 + fur) * diff; g = (206 + fur) * diff; b = (176 + fur) * diff;
+          } else {
+            r = (152 + fur) * diff; g = (94 + fur * 0.8) * diff; b = (56 + fur * 0.5) * diff;
+          }
+          fireExpose = clamp(fireExpose * 1.28, 0.30, 1.0);
+        } else if (hit === "deerAntler") {
+          const diff = clamp(hitNormal[0] * 0.55 + hitNormal[1] * 0.25 - hitNormal[2] * 0.45 + 0.65, 0.30, 1.35);
+          const ridge = vnoise(wy * 65, wx * 65) * 22;
+          r = (224 - ridge) * diff; g = (198 - ridge) * diff; b = (156 - ridge * 0.8) * diff;
+          gloss = 85;
+          fireExpose = clamp(fireExpose * 1.28, 0.30, 1.0);
+        } else if (hit === "deerNose") {
+          const spec = Math.pow(clamp(hitNormal[0] * 0.6 + hitNormal[1] * 0.6 - hitNormal[2] * 0.4, 0, 1), 8.0);
+          r = 28 + spec * 190; g = 22 + spec * 180; b = 20 + spec * 170;
+          gloss = 160;
+        } else if (hit === "deerEye") {
+          const spec = Math.pow(clamp(hitNormal[0] * 0.5 + hitNormal[1] * 0.6 - hitNormal[2] * 0.5, 0, 1), 12.0);
+          r = 16 + spec * 240; g = 12 + spec * 240; b = 12 + spec * 235;
+        } else if (hit === "log3d") {
+          const bark = vnoise(hitLocal.lz * 36, hitLocal.ly * 42) * 26;
+          const emberHot = hitNormal[1] < -0.15 ? 115 : 18;
+          r = 66 + bark + emberHot; g = 36 + bark * 0.5 + emberHot * 0.36; b = 20;
+          fireExpose = 1.0;
         } else if (hit === "fb_back" || hit === "fb_side" || hit === "fb_ceil" || hit === "fb_floor") {
-          // Nội thất bên trong hốc lò sưởi 3D (gạch ám khói + nền tro than hồng)
           surfType = 192;
           if (hit === "fb_floor") {
-            const ash = vnoise(wx * 36, wz * 36);
-            const distCenter = Math.hypot((wx + 0.70) / 0.10, (wz - 1.04) / 0.26);
-            if (distCenter < 0.85) {
-              // Lớp than hồng ấm áp dưới đáy lò
-              const glow = (1 - distCenter / 0.85) * (0.5 + 0.5 * ash);
-              r = 45 + glow * 140; g = 22 + glow * 46; b = 14;
+            const ash = vnoise(wx * 38, wz * 38);
+            const distC = Math.hypot((wx + 0.60) / 0.14, (wz - 1.00) / 0.26);
+            if (distC < 0.88) {
+              const glow = (1 - distC / 0.88) * (0.5 + 0.5 * ash);
+              r = 45 + glow * 175; g = 20 + glow * 58; b = 12;
             } else {
-              r = 38 + ash * 22; g = 32 + ash * 18; b = 28 + ash * 14;
+              r = 36 + ash * 20; g = 30 + ash * 16; b = 26 + ash * 14;
             }
           } else {
             const coord = hit === "fb_back" ? wz : wx;
-            const row = Math.floor(wy / 0.09), shift = (row % 2) * 0.09;
-            const col = Math.floor((coord + shift) / 0.18);
-            const mortar = Math.abs((wy / 0.09) - row - 0.5) > 0.42 || Math.abs(((coord + shift) / 0.18) - col - 0.5) > 0.44;
-            const soot = smoothstep(0.10, 0.65, wy) * 0.48; // Bồ hóng đen dần lên vòm lò
+            const row = Math.floor(wy / 0.088), shift = (row % 2) * 0.09;
+            const col = Math.floor((coord + shift) / 0.17);
+            const mortar = Math.abs((wy / 0.088) - row - 0.5) > 0.42 || Math.abs(((coord + shift) / 0.17) - col - 0.5) > 0.44;
+            const soot = smoothstep(0.10, 0.64, wy) * 0.50;
             const bn = hash2(col + 3, row + 7);
-            const shade = (hit === "fb_ceil" ? 0.62 : (hit === "fb_side" ? 0.85 : 0.95)) * (1 - soot);
-            r = (mortar ? 62 : 96 + bn * 26) * shade;
-            g = (mortar ? 54 : 56 + bn * 18) * shade;
-            b = (mortar ? 48 : 42 + bn * 14) * shade;
+            const shade = (hit === "fb_ceil" ? 0.62 : 0.94) * (1 - soot);
+            r = (mortar ? 60 : 98 + bn * 26) * shade;
+            g = (mortar ? 52 : 56 + bn * 18) * shade;
+            b = (mortar ? 46 : 42 + bn * 14) * shade;
           }
           fireExpose = 1.0;
-        } else if (hit === "left" || hit === "chimney") {
+        } else if (hit === "left" || hit === "chimney" || hit === "chimSide") {
           surfType = 192;
+          const coord = hit === "chimSide" ? wx : wz;
           const row = Math.floor(wy / 0.095), shift = (row % 2) * 0.11;
-          const col = Math.floor((wz + shift) / 0.22);
+          const col = Math.floor((coord + shift) / 0.22);
           const mortarY = Math.abs((wy / 0.095) - row - 0.5) > 0.43;
-          const mortarZ = Math.abs(((wz + shift) / 0.22) - col - 0.5) > 0.45;
+          const mortarZ = Math.abs(((coord + shift) / 0.22) - col - 0.5) > 0.45;
           const bn = hash2(col, row);
-          if (mortarY || mortarZ) { r = 114; g = 102; b = 88; }
-          else { r = 138 + bn * 34; g = 78 + bn * 22; b = 56 + bn * 16; }
-          if (hit === "chimney") { r *= 1.04; g *= 1.02; }
-          fireExpose = clamp(fireExpose * 1.18, 0.22, 1.0);
+          if (mortarY || mortarZ) { r = 108; g = 96; b = 82; }
+          else { r = 136 + bn * 34; g = 74 + bn * 22; b = 52 + bn * 16; }
+          if (hit === "chimSide") { r *= 0.88; g *= 0.86; b *= 0.84; }
+          fireExpose = clamp(fireExpose * 1.18, 0.20, 1.0);
+        } else if (hit === "chBack" || hit === "chSeat" || hit === "chArmL" || hit === "chArmR") {
+          const fab = (hash2(Math.floor(wx * 90), Math.floor(wy * 90 + wz * 90)) - 0.5) * 12;
+          const tuft = (hit === "chBack" && Math.abs(Math.abs(hitLocal.lx) - 0.12) < 0.025 && Math.abs(hitLocal.ly - 0.05) < 0.025) ? -22 : 0;
+          r = 28 + fab + tuft; g = 84 + fab + tuft; b = 68 + fab + tuft;
+        } else if (hit === "chPlaid") {
+          const p1 = ((Math.floor(hitLocal.ly * 38) + Math.floor(hitLocal.lz * 38)) % 2 === 0) ? -14 : 8;
+          const stripe = (Math.abs((hitLocal.ly * 16) % 1 - 0.5) < 0.14 || Math.abs((hitLocal.lz * 16) % 1 - 0.5) < 0.14) ? -26 : 0;
+          r = 216 + p1 + stripe; g = 172 + p1 + stripe * 0.6; b = 118 + p1 + stripe * 0.4;
+        } else if (hit.startsWith("chLeg") || hit === "tblTop" || hit === "tblStem" || hit === "tblBase" || hit === "bookSide" || hit === "bookTop") {
+          const g1 = vnoise(wx * 26, wz * 26 + wy * 20);
+          r = 106 + g1 * 24; g = 62 + g1 * 16; b = 36 + g1 * 10;
+          gloss = hit === "tblTop" ? 85 : 30;
+        } else if (hit === "saucer" || hit === "cookiePlt") {
+          r = 232; g = 226; b = 214; gloss = 95;
+          if (hit === "cookiePlt" && hitNormal[1] > 0.5) {
+            const dC1 = Math.hypot(wx - (tblC.x + 0.075), wz - (tblC.z + 0.03));
+            const dC2 = Math.hypot(wx - (tblC.x + 0.108), wz - (tblC.z + 0.055));
+            if (dC1 < 0.022 || dC2 < 0.020) { r = 204; g = 148; b = 74; }
+          }
+        } else if (hit === "mug") {
+          if (hitNormal[1] > 0.5 && Math.hypot(wx - (tblC.x - 0.05), wz - (tblC.z - 0.02)) < 0.032) {
+            r = 78; g = 42; b = 28;
+          } else {
+            r = 198; g = 38; b = 42; gloss = 110;
+          }
+        } else if (hit === "lantBase" || hit === "lantCap") {
+          r = 176; g = 138; b = 58; gloss = 120;
+        } else if (hit === "lantGlass") {
+          surfType = 0;
+          const core = Math.abs(hitNormal[0] * rdx + hitNormal[2] * rdz);
+          r = 255; g = lerp(165, 245, core); b = lerp(65, 185, core);
+        } else if (hit === "gift3d") {
+          const gf = hitObj;
+          const ribU = Math.abs(hitLocal.lx) < 0.018;
+          const ribV = Math.abs(hitLocal.lz) < 0.018;
+          const ribH = hitLocal.side >= 2 ? false : Math.abs(hitLocal.ly) < 0.016;
+          if (ribU || ribV || ribH) {
+            r = gf.rib[0]; g = gf.rib[1]; b = gf.rib[2]; gloss = 95;
+          } else {
+            const pat = (Math.floor(hitLocal.lx * 35) + Math.floor(hitLocal.lz * 35)) % 2 === 0 ? 1.0 : 0.92;
+            r = gf.c[0] * pat; g = gf.c[1] * pat; b = gf.c[2] * pat; gloss = 45;
+          }
+        } else if (hit === "bauble3d") {
+          r = hitObj.c[0]; g = hitObj.c[1]; b = hitObj.c[2]; gloss = 190;
         } else {
-          // Tường sau: Phào chỉ gỗ trên cao + Kệ sách phải + Cửa sổ + Rèm nhung đỏ đô + Vách gỗ
           if (wy > 1.76) {
             const g1 = vnoise(wx * 16, wy * 26);
-            r = 92 + g1 * 18; g = 58 + g1 * 12; b = 36 + g1 * 8;
+            r = 88 + g1 * 18; g = 54 + g1 * 12; b = 34 + g1 * 8;
           } else if (wx > 2.15 && wy > 0.06 && wy < 1.72) {
             const shelfRow = Math.floor(wy / 0.28);
             const inPlank = (wy % 0.28) < 0.036;
-            if (inPlank) {
-              r = 86; g = 52; b = 30;
-            } else {
+            if (inPlank) { r = 84; g = 50; b = 28; }
+            else {
               const bookIdx = Math.floor(wx / 0.052);
               const bh = 0.17 + 0.065 * hash2(bookIdx, shelfRow);
               if ((wy % 0.28) < bh) {
@@ -688,70 +1008,49 @@
                 else if (hue < 0.68) { r = 186; g = 138; b = 52; }
                 else if (hue < 0.86) { r = 54; g = 78; b = 128; }
                 else { r = 158; g = 142; b = 122; }
-                // Đường chỉ vàng cổ điển trên gáy sách
                 const bU = (wy % 0.28) / bh;
-                if (Math.abs(bU - 0.78) < 0.06 || Math.abs(bU - 0.22) < 0.05) {
-                  r = 224; g = 188; b = 96;
-                }
+                if (Math.abs(bU - 0.78) < 0.06 || Math.abs(bU - 0.22) < 0.05) { r = 224; g = 188; b = 96; }
                 if ((wx % 0.052) < 0.007) { r *= 0.52; g *= 0.52; b *= 0.52; }
-              } else {
-                r = 30; g = 20; b = 14;
-              }
+              } else { r = 28; g = 18; b = 12; }
             }
-          } else if (wx > 0.54 && wx < 1.86 && wy > 0.52 && wy < 1.66) {
-            // Cửa sổ 6 ô nhìn ra rừng thông phủ tuyết & trăng khuyết
-            const wu = (wx - 0.54) / 1.32, wv = (wy - 0.52) / 1.14;
+          } else if (wx > 0.54 && wx < 1.86 && wy > 0.52 && wy < 1.64) {
+            const wu = (wx - 0.54) / 1.32, wv = (wy - 0.52) / 1.12;
             const border = wu < 0.034 || wu > 0.966 || wv < 0.038 || wv > 0.962;
             const barV = Math.abs(wu - 0.333) < 0.018 || Math.abs(wu - 0.666) < 0.018;
             const barH = Math.abs(wv - 0.5) < 0.022;
-            if (border || barV || barH) {
-              r = 112; g = 78; b = 52;
-            } else {
+            if (border || barV || barH) { r = 108; g = 74; b = 48; }
+            else {
               surfType = 0; windowMask[idxPix] = 1;
-              // Bầu trời đêm xanh thẫm sâu lắng
               r = lerp(12, 24, 1 - wv); g = lerp(20, 42, 1 - wv); b = lerp(46, 86, 1 - wv);
 
-              // Trăng khuyết (Crescent Moon) ở ô cửa giữa-phải trên cao
               const moonCx = 0.50, moonCy = 0.76, moonR = 0.088;
               const md = Math.hypot((wu - moonCx) * 1.15, wv - moonCy);
               const cutD = Math.hypot((wu - (moonCx + 0.038)) * 1.15, wv - (moonCy + 0.024));
-              // Hào quang trăng nhẹ
               const moonHalo = Math.exp(-(md * md) / 0.014) * 0.42;
               r += moonHalo * 120; g += moonHalo * 155; b += moonHalo * 220;
               if (md < moonR && cutD > moonR * 0.86) {
                 const edge = clamp((moonR - md) * 45, 0, 1);
                 r = lerp(r, 255, edge); g = lerp(g, 248, edge); b = lerp(b, 215, edge);
               }
-              // Sao lấp lánh trên nền trời đêm
-              const starCell = hash2(Math.floor(wu * 55), Math.floor(wv * 45));
-              if (wv > 0.52 && starCell > 0.992) {
+              if (wv > 0.52 && hash2(Math.floor(wu * 55), Math.floor(wv * 45)) > 0.992) {
                 r = 235; g = 242; b = 255;
               }
-
-              // Đồi tuyết nhấp nhô
               const hill1 = 0.42 + 0.07 * Math.sin(wu * 4.5 + 0.4);
               const hill2 = 0.24 + 0.06 * Math.cos(wu * 6.0 + 0.8);
               if (wv < hill1) { r = 122; g = 144; b = 182; }
               if (wv < hill2) { r = 182; g = 200; b = 228; }
 
-              // Cây thông ngoài trời nhiều tầng chi tiết CÓ PHỦ TUYẾT
               const drawSnowyPine = (cx, baseY, h, pw) => {
                 if (wv > baseY && wv < baseY + h) {
-                  const tf = (wv - baseY) / h;
-                  const tier = (tf * 5.2) % 1;
+                  const tf = (wv - baseY) / h, tier = (tf * 5.2) % 1;
                   const halfW = pw * (1 - tf * 0.78) * (0.42 + 0.58 * (1 - tier));
                   const dx = Math.abs(wu - cx);
                   if (dx < halfW) {
                     const edgeRatio = dx / Math.max(0.001, halfW);
-                    // Lớp tuyết đọng trên mặt trên mỗi tầng nhánh thông & chóp ngọn
                     const snowCap = (tier > 0.58 || tf > 0.84) && (edgeRatio > 0.25 || tf > 0.84);
-                    const snowNoise = hash2(Math.floor(wu * 120), Math.floor(wv * 110));
-                    if (snowCap && snowNoise > 0.22) {
-                      r = 208 + snowNoise * 35; g = 222 + snowNoise * 28; b = 246;
-                    } else {
-                      const needle = snowNoise * 16;
-                      r = 16 + needle * 0.5; g = 42 + needle; b = 62 + needle;
-                    }
+                    const sn = hash2(Math.floor(wu * 120), Math.floor(wv * 110));
+                    if (snowCap && sn > 0.22) { r = 208 + sn * 35; g = 222 + sn * 28; b = 246; }
+                    else { r = 16 + sn * 8; g = 42 + sn * 16; b = 62 + sn * 16; }
                   }
                 }
               };
@@ -759,10 +1058,9 @@
               drawSnowyPine(0.79, 0.20, 0.56, 0.145);
               drawSnowyPine(0.92, 0.16, 0.40, 0.110);
 
-              // Ngôi nhà gỗ nhỏ xa xa phủ tuyết mái & ô cửa sáng ấm
               if (wu > 0.18 && wu < 0.41 && wv > 0.21 && wv < 0.38) {
                 r = 46; g = 42; b = 58;
-                if (wv > 0.32) { r = 202; g = 216; b = 238; } // Mái tuyết
+                if (wv > 0.32) { r = 202; g = 216; b = 238; }
                 const w1 = wu > 0.21 && wu < 0.25 && wv > 0.25 && wv < 0.30;
                 const w2 = wu > 0.28 && wu < 0.32 && wv > 0.25 && wv < 0.30;
                 const w3 = wu > 0.35 && wu < 0.39 && wv > 0.25 && wv < 0.29;
@@ -771,16 +1069,15 @@
             }
           } else if ((wx > 0.38 && wx < 0.56 && wy > 0.28 && wy < 1.72) ||
                      (wx > 1.84 && wx < 2.04 && wy > 0.28 && wy < 1.72)) {
-            // Rèm nhung đỏ đô cổ điển viền chỉ vàng
             const fold = Math.sin(wx * 58) * 18;
             const isGoldTrim = Math.abs(wx - 0.545) < 0.012 || Math.abs(wx - 1.855) < 0.012;
             if (isGoldTrim) { r = 205; g = 165; b = 72; }
             else { r = 152 + fold; g = 30 + fold * 0.2; b = 34 + fold * 0.2; }
           } else {
             const plank = Math.floor(wy / 0.15), g1 = vnoise(wx * 14, wy * 24);
-            r = 114 + hash01(plank) * 16 + g1 * 14;
-            g = 84 + hash01(plank) * 12 + g1 * 11;
-            b = 60 + hash01(plank) * 10 + g1 * 8;
+            r = 110 + hash01(plank) * 16 + g1 * 14;
+            g = 80 + hash01(plank) * 12 + g1 * 11;
+            b = 58 + hash01(plank) * 10 + g1 * 8;
           }
         }
 
@@ -789,259 +1086,132 @@
       }
     }
 
-    // --- BƯỚC B: Vẽ chi tiết đồ vật 3D & trang trí cổ điển ---
+    // --- BƯỚC B: Chi tiết 3D Depth-Tested (Nến, Tất, Cây thông, Mèo mướp sắc nét) ---
 
-    // 1. CỦI XẾP CHỒNG BÊN TRONG HỐC LÒ SƯỞI 3D (Masked strictly by fireboxMask!)
-    const log1P = project3D(-0.70, 0.11, 1.04);
-    const log2P = project3D(-0.68, 0.16, 1.06);
-    if (log1P && log2P) {
-      // Củi dưới + củi chéo trên đều bị cắt hoàn toàn theo fireboxMask
-      drawRoundBox2D(albedoBuf, log1P[0] - 24, log1P[1] - 5, 48, 10, 4, 72, 40, 22, [192, 10, 10, 255], (x, y, u, v) => {
-        const bark = vnoise(x * 0.5, y * 1.4) * 24;
-        const glowBot = v > 0.68 ? 55 : 0; // Cạnh dưới ửng đỏ do than hồng
-        return [68 + bark + glowBot, 38 + bark * 0.5 + glowBot * 0.25, 22];
-      }, fireboxMask);
-      drawRoundBox2D(albedoBuf, log2P[0] - 18, log2P[1] - 5, 36, 9, 4, 86, 48, 26, [192, 10, 10, 255], (x, y, u, v) => {
-        const bark = vnoise(x * 0.6, y * 1.3) * 20;
-        const glowBot = v > 0.72 ? 42 : 0;
-        return [82 + bark + glowBot, 46 + bark * 0.5 + glowBot * 0.2, 26];
-      }, fireboxMask);
-    }
-
-    // 2. VÒNG HOA NGUYỆT QUẾ & CHÂN NẾN ĐỒNG THAU CỔ ĐIỂN TRÊN LÒ SƯỞI
-    const wr = project3D(X_LEFT + 0.04, 1.38, 1.02);
-    if (wr) {
-      drawSoftShadow(wr[0] + 4, wr[1] + 5, 34, 44, 0.36);
-      drawEllipse(albedoBuf, wr[0], wr[1], 31, 41, 0, 0, 0, [64, 20, 50, 235], (x, y, nx, ny) => {
-        const d = nx * nx + ny * ny;
-        if (d < 0.24) return null;
-        const leaf = hash2(x, y);
-        const rim = 1.12 - nx * 0.16 - ny * 0.16;
-        if (hash2(x * 0.42, y * 0.42) > 0.955) return [218, 42, 42];
-        if (hash2(x * 0.38, y * 0.38) < 0.03) return [236, 222, 185]; // Ngọc châu điểm xuyết
-        return [(24 + leaf * 26) * rim, (96 + leaf * 44) * rim, (40 + leaf * 20) * rim];
-      });
-      drawRoundBox2D(albedoBuf, wr[0] - 10, wr[1] + 26, 20, 10, 3, 188, 34, 34, [64, 20, 50, 235]);
-      drawRoundBox2D(albedoBuf, wr[0] - 12, wr[1] + 35, 7, 16, 2, 168, 28, 28, [64, 20, 50, 235]);
-      drawRoundBox2D(albedoBuf, wr[0] + 5, wr[1] + 35, 7, 16, 2, 168, 28, 28, [64, 20, 50, 235]);
-    }
-    // Chân nến đồng thau & nến trắng đặt hai đầu bệ lò sưởi
-    for (const cz of [0.54, 1.50]) {
-      const cp = project3D(X_LEFT + 0.12, 0.96, cz);
+    // 1. Chân nến đồng thau hai bên bệ lò sưởi
+    for (const cz of [0.54, 1.44]) {
+      const cp = project3D(CHIM_X + 0.08, 0.91, cz);
       if (cp) {
-        drawRect(albedoBuf, cp[0] - 4, cp[1] - 4, 8, 5, 198, 162, 74, [64, 70, 50, 235]);
-        drawRect(albedoBuf, cp[0] - 1.5, cp[1] - 11, 3, 8, 186, 150, 66, [64, 70, 50, 235]);
+        drawRect(albedoBuf, cp[0] - 4, cp[1] - 4, 8, 5, 198, 162, 74, [64, 90, 50, 235]);
+        drawRect(albedoBuf, cp[0] - 1.5, cp[1] - 11, 3, 8, 186, 150, 66, [64, 90, 50, 235]);
         drawRect(albedoBuf, cp[0] - 2.5, cp[1] - 23, 5, 12, 238, 228, 206, [64, 20, 50, 240]);
       }
     }
 
-    // 3. DÂY THÔNG BỆ LÒ SƯỞI & 4 TẤT DỆT LEN
+    // 2. Dây thông trên mép bệ lò sưởi + 4 chiếc tất len
     for (let i = 0; i <= 75; i++) {
       const f = i / 75;
-      const p = project3D(X_LEFT + 0.16, 0.86 - Math.abs(Math.sin(f * Math.PI * 3.0)) * 0.05, lerp(0.36, 1.64, f));
-      if (p) drawCircle(albedoBuf, p[0], p[1], 8.5, 30, 96, 44, [64, 15, 50, 240]);
+      const p = project3D(CHIM_X + 0.11, 0.89 - Math.abs(Math.sin(f * Math.PI * 2.0)) * 0.032, lerp(0.48, 1.48, f));
+      if (p) {
+        const n = hash01(i * 3.1);
+        drawCircle(albedoBuf, p[0], p[1], 5.2, 22 + n * 22, 86 + n * 34, 38 + n * 16, [64, 15, 50, 240]);
+      }
     }
-    const stockingColors = [[186, 36, 36], [42, 128, 62], [186, 36, 36], [46, 132, 66]];
+    const stockingColors = [[182, 36, 36], [42, 128, 62], [182, 36, 36], [46, 132, 66]];
     for (let s = 0; s < 4; s++) {
-      const wz = lerp(0.52, 1.48, s / 3);
-      const p = project3D(X_LEFT + 0.16, 0.72, wz);
+      const wz = lerp(0.58, 1.38, s / 3);
+      const p = project3D(CHIM_X + 0.10, 0.72, wz);
       if (p) {
         const sc = stockingColors[s];
-        drawSoftShadow(p[0] + 3, p[1] + 10, 9, 16, 0.28);
-        drawRoundBox2D(albedoBuf, p[0] - 7, p[1] - 8, 14, 8, 3, 236, 228, 212, [64, 15, 50, 240]);
-        drawRoundBox2D(albedoBuf, p[0] - 6, p[1] - 1, 12, 22, 4, sc[0], sc[1], sc[2], [64, 15, 50, 240]);
-        drawCircle(albedoBuf, p[0] + 4, p[1] + 19, 7.5, sc[0], sc[1], sc[2], [64, 15, 50, 240]);
+        drawRect(albedoBuf, p[0] - 6, p[1] - 7, 12, 6, 234, 226, 208, [64, 15, 50, 240]);
+        drawRect(albedoBuf, p[0] - 5, p[1] - 1, 10, 18, sc[0], sc[1], sc[2], [64, 15, 50, 240]);
+        drawCircle(albedoBuf, p[0] + 4, p[1] + 15, 6.2, sc[0], sc[1], sc[2], [64, 15, 50, 240]);
       }
     }
 
-    // 4. VÒNG DÂY THÔNG XANH LÁ & NGỌC CHÂU TRÊN TRẦN NHÀ (Che khoảng trống trần nhà, sang trọng cổ điển)
-    const drawCeilingGarland = (zPos, xStart, xEnd, swags, hasBows) => {
-      const steps = 150;
-      for (let i = 0; i <= steps; i++) {
-        const f = i / steps;
-        const wx = lerp(xStart, xEnd, f);
-        const sag = Math.abs(Math.sin(f * Math.PI * swags)) * 0.13;
-        const wy = 1.84 - sag;
-        const p = project3D(wx, wy, zPos);
-        if (!p) continue;
-        // Cành thông xanh rậm nhiều lớp
-        const rad = lerp(8.5, 5.8, clamp((p[2] - 1.6) / 1.5, 0, 1));
-        const leafN = hash01(i * 1.7 + zPos * 10);
-        const cr = 22 + leafN * 24, cg = 84 + leafN * 40, cb = 36 + leafN * 18;
-        drawCircle(albedoBuf, p[0], p[1], rad, cr, cg, cb, [64, 25, 110, 195]);
-        drawCircle(albedoBuf, p[0] + 1.5, p[1] + 1.5, rad * 0.65, cr * 1.15, cg * 1.15, cb * 1.1, [64, 25, 110, 195]);
-
-        // Ngọc châu ngà / vàng ánh xà cừ đính dọc vòng hoa
-        if (i % 7 === 3) {
-          const isGold = (i % 14 === 3);
-          const pr = isGold ? [238, 198, 96] : [248, 240, 226];
-          drawCircle(albedoBuf, p[0], p[1] + 2, rad * 0.56, pr[0], pr[1], pr[2], [250, 120, 120, 215]);
-          setPixel(albedoBuf, p[0] - 1, p[1] + 1, 255, 255, 250, 255); // Điểm lấp lánh ngọc châu
-          CEIL_PEARLS.push({ x: p[0], y: p[1] + 2, gold: isGold });
-        }
-        // Chuỗi hạt ngọc rủ nhẹ giữa các nhịp võng
-        if (hasBows && i > 0 && i < steps && Math.abs((f * swags) % 1) < 0.02) {
-          drawRoundBox2D(albedoBuf, p[0] - 6, p[1] - 4, 12, 7, 2, 186, 34, 34, [64, 25, 110, 200]);
-          drawRoundBox2D(albedoBuf, p[0] - 7, p[1] + 2, 4, 9, 1, 166, 28, 28, [64, 25, 110, 200]);
-          drawRoundBox2D(albedoBuf, p[0] + 3, p[1] + 2, 4, 9, 1, 166, 28, 28, [64, 25, 110, 200]);
-        }
-      }
-    };
-    drawCeilingGarland(0.90, -0.58, 2.15, 3, true);
-    drawCeilingGarland(1.36, -0.58, 2.35, 4, true);
-    drawCeilingGarland(1.80, -0.58, 2.55, 5, true);
-
-    // 5. HỘP QUÀ DƯỚI GỐC CÂY THÔNG
-    const gifts = [
-      { x: -0.28, z: 1.32, w: 28, h: 22, c: [184, 40, 40], rib: [238, 198, 76] },
-      { x: 0.00,  z: 1.26, w: 26, h: 19, c: [48, 108, 174], rib: [244, 232, 208] },
-      { x: 0.24,  z: 1.36, w: 30, h: 23, c: [204, 152, 48], rib: [182, 36, 38] }
-    ];
-    for (const gf of gifts) {
-      const gp = project3D(gf.x, 0.11, gf.z);
-      if (gp) {
-        drawSoftShadow(gp[0] + 5, gp[1] + gf.h / 2 + 2, gf.w * 0.65, 6, 0.40);
-        drawRoundBox2D(albedoBuf, gp[0] - gf.w / 2, gp[1] - gf.h / 2, gf.w, gf.h, 3, gf.c[0], gf.c[1], gf.c[2], [64, 20, 95, 205]);
-        drawRect(albedoBuf, gp[0] - 2, gp[1] - gf.h / 2, 4, gf.h, gf.rib[0], gf.rib[1], gf.rib[2], [64, 40, 95, 205]);
-        drawRect(albedoBuf, gp[0] - gf.w / 2, gp[1] - 2, gf.w, 4, gf.rib[0], gf.rib[1], gf.rib[2], [64, 40, 95, 205]);
-      }
-    }
-
-    // 6. CÂY THÔNG NOEL 8 TẦNG + 30 TRÁI CHÂU NGỌC
-    const treeBase = project3D(TREE_TOP_3D.x, 0.20, TREE_TOP_3D.z);
+    // 3. Cây thông Noel 3D dày dặn + 32 trái châu
+    const treeBase = project3D(TREE_TOP_3D.x, 0.16, TREE_TOP_3D.z);
     const treeTop = STAR_SCREEN;
     if (treeBase && treeTop) {
-      drawRect(albedoBuf, treeBase[0] - 8, treeBase[1] - 6, 16, 22, 68, 38, 20, [64, 10, 70, 180]);
-      const tiers = 8;
+      drawRect(albedoBuf, treeBase[0] - 8, treeBase[1] - 8, 16, 22, 64, 36, 18, [64, 10, 70, 185]);
+      const tiers = 9;
       for (let t = 0; t < tiers; t++) {
-        const f0 = t / tiers, f1 = (t + 1.25) / tiers;
+        const f0 = t / tiers, f1 = (t + 1.24) / tiers;
         const yBot = lerp(treeBase[1], treeTop[1] + 10, f0);
-        const yTop = lerp(treeBase[1], treeTop[1] + 8, Math.min(1, f1));
-        const halfW = lerp(70, 10, f0);
+        const yTop = lerp(treeBase[1], treeTop[1] + 7, Math.min(1, f1));
+        const halfW = lerp(68, 9, f0);
         for (let py = Math.floor(yTop); py <= Math.ceil(yBot); py++) {
           const u = (py - yTop) / Math.max(1, yBot - yTop);
-          const span = halfW * u + Math.sin(py * 0.72) * 3.5;
+          const span = halfW * u + Math.sin(py * 0.78) * 3.8;
           for (let px = Math.floor(treeBase[0] - span); px <= Math.ceil(treeBase[0] + span); px++) {
+            if (px < 0 || px >= W || py < 0 || py >= H) continue;
+            if (TREE_TOP_3D.z - CAM.z > depthBuf[py * W + px] + 0.18) continue;
             const needle = hash2(px * 2, py * 2);
-            const shade = 0.70 + 0.36 * (1 - Math.abs(px - treeBase[0]) / Math.max(1, span)) + (u > 0.85 ? -0.16 : 0);
-            setPixel(albedoBuf, px, py, (22 + needle * 20) * shade, (94 + needle * 46) * shade, (38 + needle * 18) * shade, 255);
-            const fireFacing = clamp(224 - (px - treeBase[0]) * 1.15, 115, 250);
-            setPixel(metaBuf, px, py, 250, 20, 110, fireFacing);
+            const xNorm = (px - treeBase[0]) / Math.max(1, span);
+            const shade = 0.65 + 0.42 * (1 - Math.abs(xNorm)) + (xNorm < 0 ? 0.12 : -0.10) + (u > 0.86 ? -0.18 : 0);
+            setPixel(albedoBuf, px, py, (20 + needle * 22) * shade, (90 + needle * 48) * shade, (36 + needle * 20) * shade, 255);
+            const fireFacing = clamp(228 - (px - treeBase[0]) * 1.2, 110, 250);
+            setPixel(metaBuf, px, py, 250, 22, 110, fireFacing);
           }
         }
       }
-      for (let o = 0; o < 30; o++) {
-        const f = 0.08 + (o / 30) * 0.84;
-        const wy = lerp(0.32, 1.58, f), rad = lerp(0.40, 0.07, f), ang = o * 2.39996;
+      for (let o = 0; o < 32; o++) {
+        const f = 0.08 + (o / 32) * 0.84;
+        const wy = lerp(0.28, 1.54, f), rad = lerp(0.38, 0.065, f), ang = o * 2.39996;
         const op = project3D(TREE_TOP_3D.x + Math.cos(ang) * rad, wy, TREE_TOP_3D.z + Math.sin(ang) * rad * 0.5);
         if (op) {
-          const oc = o % 4 === 0 ? [206, 42, 42] : (o % 4 === 1 ? [236, 192, 68] : (o % 4 === 2 ? [246, 236, 214] : [64, 148, 218]));
-          drawCircle(albedoBuf, op[0], op[1], 3.5, oc[0], oc[1], oc[2], [250, 120, 120, 205]);
-          setPixel(albedoBuf, op[0] - 1, op[1] - 1, 255, 250, 240, 255);
+          const oc = o % 4 === 0 ? [214, 42, 42] : (o % 4 === 1 ? [240, 196, 68] : (o % 4 === 2 ? [246, 236, 214] : [64, 152, 224]));
+          drawCircle(albedoBuf, op[0], op[1], 3.5, oc[0], oc[1], oc[2], [250, 130, 120, 210]);
+          setPixel(albedoBuf, op[0] - 1, op[1] - 1, 255, 252, 244, 255);
         }
       }
     }
 
-    // 7. GHẾ BÀNH XANH LỤC BẢO CỔ ĐIỂN + CHĂN LEN KẺ TARTAN
-    const chair = project3D(1.16, 0.30, 1.24);
-    if (chair) {
-      drawSoftShadow(chair[0] + 10, chair[1] + 34, 58, 16, 0.48);
-      drawRoundBox2D(albedoBuf, chair[0] - 36, chair[1] + 24, 8, 12, 2, 74, 44, 26, [64, 15, 115, 165]);
-      drawRoundBox2D(albedoBuf, chair[0] + 28, chair[1] + 24, 8, 12, 2, 74, 44, 26, [64, 15, 115, 150]);
-      drawRoundBox2D(albedoBuf, chair[0] - 35, chair[1] - 48, 70, 54, 14, 34, 88, 74, [64, 15, 125, 165]);
-      drawCircle(albedoBuf, chair[0] - 14, chair[1] - 25, 2.3, 20, 56, 48);
-      drawCircle(albedoBuf, chair[0] + 14, chair[1] - 25, 2.3, 20, 56, 48);
-      drawRoundBox2D(albedoBuf, chair[0] - 37, chair[1] - 4, 74, 28, 10, 40, 98, 84, [64, 15, 125, 175]);
-      drawRoundBox2D(albedoBuf, chair[0] - 45, chair[1] - 18, 16, 44, 7, 28, 74, 62, [64, 15, 125, 185]);
-      drawRoundBox2D(albedoBuf, chair[0] + 29, chair[1] - 18, 16, 44, 7, 26, 68, 58, [64, 15, 125, 155]);
-      drawRoundBox2D(albedoBuf, chair[0] + 7, chair[1] - 14, 34, 42, 9, 214, 174, 124, [64, 15, 115, 175], (x, y, u, v) => {
-        const plaid = ((Math.floor(x / 6) + Math.floor(y / 6)) % 2 === 0) ? -14 : 6;
-        const stripe = (y % 12 < 2 || x % 14 < 2) ? -22 : 0;
-        const sh = 1.08 - u * 0.14 - v * 0.18;
-        return [(218 + plaid + stripe) * sh, (176 + plaid + stripe * 0.6) * sh, (128 + plaid + stripe * 0.4) * sh];
-      });
-    }
-
-    // 8. BÀN TRÀ GỖ ÓC CHÓ (Nằm trọn trong khung hình phải!) + CỐC CACAO NÓNG + ĐĨA BÁNH
-    const tbl = project3D(1.44, 0.22, 0.72);
-    if (tbl) {
-      drawSoftShadow(tbl[0] + 6, tbl[1] + 40, 30, 9, 0.46);
-      drawRect(albedoBuf, tbl[0] - 4, tbl[1] + 2, 8, 36, 86, 52, 30, [64, 20, 85, 155]);
-      drawEllipse(albedoBuf, tbl[0], tbl[1] + 38, 19, 6, 76, 44, 26, [64, 20, 85, 155]);
-      drawEllipse(albedoBuf, tbl[0], tbl[1] + 3, 40, 14, 88, 52, 30, [64, 45, 95, 165]);
-      drawEllipse(albedoBuf, tbl[0], tbl[1], 40, 13, 132, 80, 48, [64, 45, 95, 165]);
-      // Đĩa sứ trắng & Cốc đỏ
-      drawEllipse(albedoBuf, tbl[0] - 8, tbl[1] - 2, 13, 5, 228, 222, 212, [64, 60, 100, 165]);
-      drawRoundBox2D(albedoBuf, tbl[0] - 15, tbl[1] - 15, 14, 13, 3, 194, 40, 40, [64, 70, 100, 165]);
-      drawEllipse(albedoBuf, tbl[0] - 8, tbl[1] - 14, 6, 2.2, 86, 46, 32);
-      drawCircle(albedoBuf, tbl[0] - 1, tbl[1] - 9, 3.6, 184, 36, 36);
-      drawCircle(albedoBuf, tbl[0] - 1, tbl[1] - 9, 1.6, 132, 80, 48);
-      // Đĩa nhỏ đựng bánh quy Giáng sinh bên cạnh
-      drawEllipse(albedoBuf, tbl[0] + 14, tbl[1] + 1, 10, 4, 224, 218, 206, [64, 60, 100, 165]);
-      drawCircle(albedoBuf, tbl[0] + 12, tbl[1], 3.2, 208, 154, 86);
-      drawCircle(albedoBuf, tbl[0] + 17, tbl[1] + 1, 3.0, 196, 140, 76);
-    }
-
-    // 9. CHÚ MÈO KEM MẬT ONG CUỘN TRÒN NGỦ TRÊN THẢM
-    const cat = project3D(0.16, 0.06, 0.44);
+    // 4. CHÚ MÈO MƯỚP XÁM NÂU CUỘN TRÒN NGỦ TRÊN THẢM
+    const cat = project3D(0.26, 0.05, 0.42);
     if (cat) {
       const cx = cat[0], cy = cat[1];
-      drawSoftShadow(cx + 4, cy + 13, 50, 21, 0.50);
-
-      drawEllipse(albedoBuf, cx + 6, cy + 1, 42, 22, 0, 0, 0, [250, 15, 105, 225], (x, y, nx, ny) => {
-        const stripe = Math.sin((nx * 4.5 + ny * 2.0) * Math.PI) > 0.35 ? -26 : 0;
-        const belly = ny > 0.38 ? 20 : 0;
-        const sh = 1.08 - ny * 0.22 - nx * 0.08;
-        const fur = (hash2(x, y) - 0.5) * 10;
-        return [
-          (224 + stripe + belly + fur) * sh,
-          (180 + stripe * 0.9 + belly + fur) * sh,
-          (134 + stripe * 0.7 + belly + fur) * sh
-        ];
-      });
-
-      drawEllipse(albedoBuf, cx + 8, cy + 17, 27, 6.8, 0, 0, 0, [250, 15, 105, 225], (x, y, nx, ny) => {
-        if (nx > 0.62) return [242, 232, 216];
-        const band = Math.sin(nx * 11) > 0.25 ? -24 : 0;
-        return [216 + band, 170 + band, 122 + band];
-      });
-
-      drawEllipse(albedoBuf, cx - 33, cy + 14, 8.5, 5.2, 244, 234, 220, [250, 15, 105, 230]);
-      drawEllipse(albedoBuf, cx - 18, cy + 16, 8.5, 5.2, 244, 234, 220, [250, 15, 105, 230]);
-
-      drawEllipse(albedoBuf, cx - 25, cy + 2, 19.5, 16.5, 0, 0, 0, [250, 15, 105, 230], (x, y, nx, ny) => {
-        const fur = (hash2(x, y) - 0.5) * 8;
-        const muzzle = ny > 0.28 && Math.abs(nx) < 0.5 ? 18 : 0;
-        const sh = 1.08 - ny * 0.16;
-        const forehead = ny < -0.35 && Math.abs(nx) < 0.35 && Math.abs(((nx * 10) % 2)) < 0.7 ? -22 : 0;
-        return [(228 + muzzle + forehead + fur) * sh, (186 + muzzle + forehead + fur) * sh, (140 + muzzle + forehead + fur) * sh];
-      });
-
-      for (let ty = 0; ty < 12; ty++) {
-        const w = Math.max(1, 9.5 - ty * 0.8);
-        drawRect(albedoBuf, cx - 40 + ty * 0.35, cy - 17 + ty, w, 1, 218, 170, 124, [250, 15, 105, 230]);
-        if (ty > 2 && w > 3) drawRect(albedoBuf, cx - 38 + ty * 0.35, cy - 17 + ty, w - 3, 1, 238, 162, 170, [250, 15, 105, 230]);
-        drawRect(albedoBuf, cx - 19 + ty * 0.35, cy - 17 + ty, w, 1, 218, 170, 124, [250, 15, 105, 230]);
-        if (ty > 2 && w > 3) drawRect(albedoBuf, cx - 17 + ty * 0.35, cy - 17 + ty, w - 3, 1, 238, 162, 170, [250, 15, 105, 230]);
+      for (let y = Math.floor(cy - 18); y <= Math.ceil(cy + 26); y++) {
+        for (let x = Math.floor(cx - 46); x <= Math.ceil(cx + 50); x++) {
+          const d2 = ((x - (cx + 4)) / 46) ** 2 + ((y - (cy + 12)) / 18) ** 2;
+          if (d2 < 1 && x >= 0 && x < W && y >= 0 && y < H) {
+            const idx = (y * W + x) * 4;
+            const a = Math.pow(1 - d2, 1.6) * 0.52;
+            albedoBuf[idx] *= (1 - a); albedoBuf[idx + 1] *= (1 - a); albedoBuf[idx + 2] *= (1 - a);
+          }
+        }
       }
-
+      drawEllipse(albedoBuf, cx + 5, cy + 1, 41, 21, 0, 0, 0, [250, 15, 105, 225], (x, y, nx, ny) => {
+        const stripe = Math.sin((nx * 5.2 + ny * 2.2) * Math.PI) > 0.28 ? -38 : 0;
+        const belly = ny > 0.42 ? 22 : 0;
+        const sh = 1.06 - ny * 0.24 - nx * 0.08;
+        const fur = (hash2(x, y) - 0.5) * 12;
+        return [(178 + stripe + belly + fur) * sh, (154 + stripe + belly + fur) * sh, (130 + stripe + belly + fur) * sh];
+      });
+      drawEllipse(albedoBuf, cx + 8, cy + 17, 26, 6.5, 0, 0, 0, [250, 15, 105, 225], (x, y, nx, ny) => {
+        if (nx > 0.65) return [236, 228, 214];
+        const band = Math.sin(nx * 12) > 0.2 ? -34 : 0;
+        return [168 + band, 144 + band, 120 + band];
+      });
+      drawEllipse(albedoBuf, cx - 25, cy + 2, 19, 16, 0, 0, 0, [250, 15, 105, 230], (x, y, nx, ny) => {
+        const fur = (hash2(x, y) - 0.5) * 10;
+        const muzzle = ny > 0.30 && Math.abs(nx) < 0.48 ? 22 : 0;
+        const forehead = ny < -0.30 && Math.abs(nx) < 0.38 && Math.abs(((nx * 11) % 2)) < 0.65 ? -32 : 0;
+        const sh = 1.08 - ny * 0.16;
+        return [(182 + muzzle + forehead + fur) * sh, (158 + muzzle + forehead + fur) * sh, (134 + muzzle + forehead + fur) * sh];
+      });
+      for (let ty = 0; ty < 12; ty++) {
+        const w = Math.max(1, 9 - ty * 0.78);
+        drawRect(albedoBuf, cx - 39 + ty * 0.35, cy - 17 + ty, w, 1, 164, 140, 118, [250, 15, 105, 230]);
+        if (ty > 2 && w > 3) drawRect(albedoBuf, cx - 37 + ty * 0.35, cy - 17 + ty, w - 3, 1, 216, 154, 160, [250, 15, 105, 230]);
+        drawRect(albedoBuf, cx - 19 + ty * 0.35, cy - 17 + ty, w, 1, 164, 140, 118, [250, 15, 105, 230]);
+        if (ty > 2 && w > 3) drawRect(albedoBuf, cx - 17 + ty * 0.35, cy - 17 + ty, w - 3, 1, 216, 154, 160, [250, 15, 105, 230]);
+      }
       for (let ex = -3; ex <= 3; ex++) {
         const ey = Math.round((ex * ex) * 0.18);
-        drawRect(albedoBuf, cx - 32 + ex, cy + 2 + ey, 1.5, 2, 82, 58, 48);
-        drawRect(albedoBuf, cx - 18 + ex, cy + 2 + ey, 1.5, 2, 82, 58, 48);
+        drawRect(albedoBuf, cx - 32 + ex, cy + 2 + ey, 1.5, 2, 54, 42, 38);
+        drawRect(albedoBuf, cx - 18 + ex, cy + 2 + ey, 1.5, 2, 54, 42, 38);
       }
-      drawEllipse(albedoBuf, cx - 35, cy + 7, 3.8, 2.3, 240, 146, 158);
-      drawEllipse(albedoBuf, cx - 15, cy + 7, 3.8, 2.3, 240, 146, 158);
-      drawRect(albedoBuf, cx - 26, cy + 6, 3, 2, 232, 122, 132);
-      setPixel(albedoBuf, cx - 27, cy + 9, 104, 72, 64);
-      setPixel(albedoBuf, cx - 23, cy + 9, 104, 72, 64);
+      drawEllipse(albedoBuf, cx - 35, cy + 7, 3.5, 2.0, 224, 144, 154);
+      drawEllipse(albedoBuf, cx - 15, cy + 7, 3.5, 2.0, 224, 144, 154);
+      drawRect(albedoBuf, cx - 26, cy + 6, 3, 2, 214, 118, 128);
     }
   }
 
   buildRoomScene();
 
   // =========================================================================
-  // 5. HIỆU ỨNG ĐỘNG: ÁNH SÁNG LƯỢNG TỬ LAN TỎA, LỬA TRONG LÒ, NGỌC CHÂU & TUYẾT
+  // 5. HIỆU ỨNG ĐỘNG: SÓNG LƯỢNG TỬ, LỬA CHÁY TRONG LÒ, VỤ NỔ & MERRY CHRISTMAS
   // =========================================================================
   const SNOW_COUNT = 165;
   const SNOW = Array.from({ length: SNOW_COUNT }, () => ({
@@ -1050,7 +1220,20 @@
     size: Math.random() < 0.35 ? 2 : 1
   }));
 
-  const FONT = {
+  const FIREWORKS = Array.from({ length: 96 }, (_, i) => {
+    const ang = (i / 96) * Math.PI * 2 + (hash01(i * 3.7) - 0.5) * 0.35;
+    const spd = 65 + hash01(i * 7.3) * 260;
+    const cols = [[255, 245, 190], [255, 200, 75], [255, 115, 75], [110, 240, 155], [140, 210, 255]];
+    return {
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd * 0.85 - 35,
+      col: cols[i % cols.length],
+      life: 1.3 + hash01(i * 5.1) * 1.4,
+      size: hash01(i * 2.9) > 0.65 ? 2 : 1
+    };
+  });
+
+  const FONT_HUD = {
     "0":[6,9,9,9,6], "1":[2,6,2,2,7], "2":[6,9,2,4,15], "3":[14,1,6,1,14], "4":[9,9,15,1,1],
     "5":[15,8,14,1,14],"6":[6,8,14,9,6], "7":[15,1,2,4,4], "8":[6,9,6,9,6], "9":[6,9,7,1,6],
     "b":[8,8,14,9,14], "u":[0,9,9,9,6], "l":[4,4,4,4,2], "s":[0,7,12,3,14], "f":[3,4,14,4,4],
@@ -1058,10 +1241,17 @@
     "w":[0,9,9,15,9], "/":[1,2,2,4,8], ".":[0,0,0,0,4], "·":[0,0,4,0,0], " ":[0,0,0,0,0]
   };
 
+  const FONT_BIG = {
+    "M":[17,27,21,21,17,17,17], "E":[31,16,16,30,16,16,31], "R":[30,17,17,30,20,18,17],
+    "Y":[17,17,10,4,4,4,4],    "C":[14,17,16,16,16,17,14], "H":[17,17,17,31,17,17,17],
+    "I":[14,4,4,4,4,4,14],     "S":[15,16,16,14,1,1,30],   "T":[31,4,4,4,4,4,4],
+    "A":[14,17,17,31,17,17,17]," ":[0,0,0,0,0,0,0]
+  };
+
   function drawHudText(str, startX, startY) {
     let cx = startX;
     for (let i = 0; i < str.length; i++) {
-      const glyph = FONT[str[i]] || FONT[" "];
+      const glyph = FONT_HUD[str[i]] || FONT_HUD[" "];
       for (let row = 0; row < 5; row++) {
         const bits = glyph[row];
         for (let col = 0; col < 4; col++) {
@@ -1072,7 +1262,51 @@
     }
   }
 
-  // Trường ánh sáng hữu cơ + giao thoa sóng lượng tử (không còn hình tròn cố định!)
+  function drawMerryChristmas(starAge, t) {
+    const fade = smoothstep(0.15, 0.85, starAge);
+    if (fade <= 0.01) return;
+    const str = "MERRY CHRISTMAS";
+    const scale = 4;
+    const startX = Math.floor((W - str.length * 6 * scale + scale) / 2);
+    const startY = 434;
+
+    for (let i = 0; i < str.length; i++) {
+      const glyph = FONT_BIG[str[i]] || FONT_BIG[" "];
+      const gx = startX + i * 6 * scale;
+      const wave = 0.88 + 0.12 * Math.sin(t * 4.5 - i * 0.45);
+      for (let row = 0; row < 7; row++) {
+        const bits = glyph[row];
+        for (let col = 0; col < 5; col++) {
+          if ((bits >> (4 - col)) & 1) {
+            const px = gx + col * scale;
+            const py = startY + row * scale;
+            for (let oy = 0; oy < scale; oy++) {
+              for (let ox = 0; ox < scale; ox++) {
+                setPixel(overlayBuf, px + ox + 2, py + oy + 2, 24, 12, 8, 220 * fade);
+              }
+            }
+            const grad = row / 6;
+            const r = clamp(255 * wave, 0, 255);
+            const g = clamp(lerp(248, 184, grad) * wave, 0, 255);
+            const b = clamp(lerp(214, 72, grad) * wave, 0, 255);
+            for (let oy = 0; oy < scale; oy++) {
+              for (let ox = 0; ox < scale; ox++) {
+                setPixel(overlayBuf, px + ox, py + oy, r, g, b, 255 * fade);
+              }
+            }
+          }
+        }
+      }
+    }
+    for (let s = 0; s < 14; s++) {
+      const sx = startX - 10 + ((s * 37 + Math.floor(t * 12)) % 380);
+      const sy = startY - 6 + ((s * 19) % 38);
+      if (Math.sin(t * 6.0 + s * 2.1) > 0.45) {
+        setPixel(overlayBuf, sx, sy, 255, 244, 195, 230 * fade);
+      }
+    }
+  }
+
   function addQuantumLight(lx, ly, rad, r, g, b, t, phaseSeed, isActiveWave) {
     const maxR = isActiveWave ? rad * 1.45 : rad * 1.25;
     const x0 = Math.max(0, Math.floor(lx - maxR)), x1 = Math.min(LW - 1, Math.ceil(lx + maxR));
@@ -1086,26 +1320,20 @@
         if (d2 > maxR * maxR) continue;
         const d = Math.sqrt(d2) + 0.001;
 
-        // Tia tán xạ & hài bậc cao không dùng atan2 (siêu nhanh): cos(2θ), sin(2θ), cos(4θ)
         const invD2 = 1.0 / d2;
         const c2 = (dx * dx - dy * dy) * invD2;
         const s2 = (2.0 * dx * dy) * invD2;
         const c4 = c2 * c2 - s2 * s2;
 
-        // Nhiễu loạn hữu cơ mô phỏng ánh sáng khúc xạ qua vật liệu & bụi khí
         const turb = 0.78 + 0.44 * vnoise(x * 0.24 + phaseSeed, y * 0.24 - t * 0.45);
-        const rays = 1.0 + (isActiveWave ? 0.42 : 0.24) * Math.max(0, c4 * 0.65 + s2 * 0.35);
+        const rays = 1.0 + (isActiveWave ? 0.44 : 0.24) * Math.max(0, c4 * 0.65 + s2 * 0.35);
 
         const effR = rad * turb * rays;
         if (d >= effR) continue;
 
-        const normD = d / effR;
-        let att = Math.pow(1.0 - normD, isActiveWave ? 1.55 : 1.85);
-
+        let att = Math.pow(1.0 - d / effR, isActiveWave ? 1.50 : 1.85);
         if (isActiveWave) {
-          // Gợn sóng giao thoa xác suất lượng tử (Quantum wave-packet interference)
-          const ripple = 0.68 + 0.32 * Math.cos(d * 0.95 - t * 7.5 + phaseSeed);
-          att *= ripple;
+          att *= 0.68 + 0.32 * Math.cos(d * 0.95 - t * 7.5 + phaseSeed);
         }
 
         const idx = (y * LW + x) * 4;
@@ -1134,12 +1362,12 @@
       }
     }
 
-    // 2. Chú mèo thở nhẹ & nhúc nhích chóp đuôi
-    const cat = project3D(0.16, 0.06, 0.44);
+    // 2. Chú mèo thở nhẹ & nhúc nhích đuôi
+    const cat = project3D(0.26, 0.05, 0.42);
     if (cat) {
       if (Math.sin(t * 2.0) > 0.3) {
         for (let dx = -22; dx <= 24; dx++) {
-          const px = (cat[0] + dx) | 0, py = (cat[1] - 20 + dx * dx * 0.012) | 0;
+          const px = (cat[0] + dx) | 0, py = (cat[1] - 19 + dx * dx * 0.012) | 0;
           if (px >= 0 && px < W && py >= 1 && py < H) {
             const src = ((py + 2) * W + px) * 4;
             setPixel(overlayBuf, px, py, albedoBuf[src], albedoBuf[src + 1], albedoBuf[src + 2], 220);
@@ -1147,26 +1375,33 @@
         }
       }
       if (Math.sin(t * 1.4) > 0.65) {
-        drawEllipse(overlayBuf, cat[0] + 30, cat[1] + 15, 5, 3, 242, 232, 216);
+        drawEllipse(overlayBuf, cat[0] + 30, cat[1] + 15, 5, 3, 236, 228, 214);
       }
     }
 
-    // 3. Khói ấm bay nhẹ từ cốc cacao trên bàn trà
-    const tbl = project3D(1.44, 0.22, 0.72);
+    // 3. Khói ấm từ cốc cacao trên bàn trà
+    const tbl = project3D(1.41, 0.51, 0.70);
     if (tbl) {
       for (let w = 0; w < 3; w++) {
         const age = ((t * 0.55 + w * 0.33) % 1);
-        const sx = tbl[0] - 8 + Math.sin(age * 6 + w) * 3;
-        const sy = tbl[1] - 18 - age * 22;
-        const a = Math.sin(age * Math.PI) * 145;
+        const sx = tbl[0] + Math.sin(age * 6 + w) * 3;
+        const sy = tbl[1] - 4 - age * 22;
+        const a = Math.sin(age * Math.PI) * 150;
         setPixel(overlayBuf, sx, sy, 255, 242, 224, a);
         setPixel(overlayBuf, sx + 1, sy, 255, 242, 224, a);
       }
     }
 
-    // 4. Ngọn nến đồng thau trên bệ lò sưởi lung linh ấm áp
-    for (const cz of [0.54, 1.50]) {
-      const cp = project3D(X_LEFT + 0.12, 0.96, cz);
+    // 4. Đèn lồng đồng bên cạnh lò sưởi luôn tỏa ánh ấm nhẹ
+    if (LANTERN_SCREEN) {
+      const lx = LANTERN_SCREEN[0], ly = LANTERN_SCREEN[1];
+      const pulse = 0.90 + 0.10 * Math.sin(t * 6.4);
+      addQuantumLight((lx / W) * LW, (ly / H) * LH, 16, 175 * pulse, 112 * pulse, 44 * pulse, t, 2.3, false);
+    }
+
+    // 5. Hai ngọn nến đồng thau trên bệ lò sưởi
+    for (const cz of [0.54, 1.44]) {
+      const cp = project3D(CHIM_X + 0.08, 0.91, cz);
       if (cp) {
         const sway = Math.sin(t * 7.5 + cz * 5) * 1.2;
         const fx = cp[0] + sway, fy = cp[1] - 26;
@@ -1177,18 +1412,18 @@
       }
     }
 
-    // 5. Ngọn lửa ấm rực BÊN TRONG hốc lò sưởi 3D (chỉ vẽ bên trong fireboxMask!)
+    // 6. Ngọn lửa bùng cháy rực rỡ BÊN TRONG hốc lò sưởi 3D + tàn lửa bay lên
     if (fireLevel > 0.01 && FIRE_SCREEN) {
-      const fx = FIRE_SCREEN[0], fy = FIRE_SCREEN[1] + 10;
-      const fh = 38 * Math.min(1.18, fireLevel);
-      for (let dy = -fh; dy <= 10; dy += 2) {
-        for (let dx = -24; dx <= 24; dx += 2) {
-          const u = dx / 22, v = clamp((10 - dy) / (fh + 10), 0, 1);
-          const n = vnoise(dx * 0.16 + Math.sin(t * 4.4) * 0.4, dy * 0.14 + t * 9.5);
-          const shape = (1 - Math.abs(u) * (0.62 + v * 0.92)) * (1 - v * 0.60) + (n - 0.5) * 0.60;
-          if (shape > 0.30) {
-            const heat = clamp((shape - 0.30) * 2.1, 0, 1);
-            const r = 255, g = lerp(102, 246, heat), b = lerp(18, 165, Math.max(0, heat - 0.36) * 1.5);
+      const fx = FIRE_SCREEN[0], fy = FIRE_SCREEN[1] + 12;
+      const fh = 48 * Math.min(1.22, fireLevel);
+      for (let dy = -fh; dy <= 12; dy += 2) {
+        for (let dx = -26; dx <= 26; dx += 2) {
+          const u = dx / 22, v = clamp((12 - dy) / (fh + 12), 0, 1);
+          const n = vnoise(dx * 0.16 + Math.sin(t * 4.4) * 0.45, dy * 0.14 + t * 10.2);
+          const shape = (1 - Math.abs(u) * (0.58 + v * 0.88)) * (1 - v * 0.56) + (n - 0.5) * 0.62;
+          if (shape > 0.28) {
+            const heat = clamp((shape - 0.28) * 2.1, 0, 1);
+            const r = 255, g = lerp(95, 248, heat), b = lerp(16, 175, Math.max(0, heat - 0.34) * 1.5);
             const a = clamp(heat * 255 * Math.min(1, fireLevel), 0, 255);
             for (let oy = 0; oy < 2; oy++) {
               for (let ox = 0; ox < 2; ox++) {
@@ -1201,32 +1436,42 @@
           }
         }
       }
-      addQuantumLight((fx / W) * LW, (fy / H) * LH, 26, 235 * Math.min(1.1, fireLevel), 135 * Math.min(1.1, fireLevel), 52, t, 1.1, false);
+      // Tàn lửa đỏ cam bay nhẹ bên trong hốc lò sưởi
+      for (let sp = 0; sp < 7; sp++) {
+        const age = ((t * 0.9 + sp * 0.14) % 1);
+        const sx = (fx + Math.sin(age * 9 + sp * 2.1) * 10) | 0;
+        const sy = (fy - 8 - age * 44) | 0;
+        if (sx >= 0 && sx < W && sy >= 0 && sy < H && fireboxMask[sy * W + sx]) {
+          setPixel(overlayBuf, sx, sy, 255, 210, 100, (1 - age) * 240 * Math.min(1, fireLevel));
+        }
+      }
+      addQuantumLight((fx / W) * LW, (fy / H) * LH, 28, 245 * Math.min(1.1, fireLevel), 142 * Math.min(1.1, fireLevel), 54, t, 1.1, false);
     }
 
-    // 6. 88 Bóng đèn + Ánh sáng sóng lượng tử lan tỏa xung quanh (không vòng tròn cố định)
+    // 7. 88 Bóng đèn + Ánh sáng sóng lượng tử
     const litCount = Math.floor(runnerPos);
+    const starAge = t - MELODY.T_STAR;
     for (let i = 0; i < Math.min(NB, litCount + 1); i++) {
       const b = BULBS[i];
       const bright = i < litCount ? 1.0 : (runnerPos - litCount);
       if (bright <= 0.05) continue;
+      const celebWave = starAge >= 0 && starAge < 2.5 ? 1.0 + 0.55 * Math.exp(-starAge * 1.2) * (0.5 + 0.5 * Math.sin(starAge * 10 - i * 0.25)) : 1.0;
       const twinkle = 0.88 + 0.12 * Math.sin(t * 5.2 + i * 1.7);
-      const r = b.col[0] * bright * twinkle, g = b.col[1] * bright * twinkle, bl = b.col[2] * bright * twinkle;
+      const r = b.col[0] * bright * twinkle * celebWave;
+      const g = b.col[1] * bright * twinkle * celebWave;
+      const bl = b.col[2] * bright * twinkle * celebWave;
 
       drawCircle(overlayBuf, b.x, b.y, 2.0, Math.min(255, r + 80), Math.min(255, g + 80), Math.min(255, bl + 80));
 
-      // Bóng mới bật trong 5 nhịp gần nhất phát ra gợn sóng lan tỏa hữu cơ
       const isRecent = (runnerPos - i) < 4.5 && runnerPos < NB - 0.1;
-      addQuantumLight((b.x / W) * LW, (b.y / H) * LH, isRecent ? 13.5 : 10.0, r * 0.30, g * 0.28, bl * 0.24, t, i * 0.73, isRecent);
+      addQuantumLight((b.x / W) * LW, (b.y / H) * LH, isRecent ? 13.5 : 10.0, r * 0.28, g * 0.26, bl * 0.22, t, i * 0.73, isRecent);
     }
 
-    // Hạt sóng lượng tử & tán xạ ánh sáng theo đầu đèn chạy
     if (runnerPos > 0.1 && runnerPos < NB - 0.1) {
       const idx = Math.floor(runnerPos), frac = runnerPos - idx;
       const b0 = BULBS[idx], b1 = BULBS[Math.min(NB - 1, idx + 1)];
       const rx = lerp(b0.x, b1.x, frac), ry = lerp(b0.y, b1.y, frac);
 
-      // Lõi sáng & các tia quang học tỏa nhánh (diffraction spikes)
       drawCircle(overlayBuf, rx, ry, 2.8, 255, 246, 212);
       for (let q = 0; q < 14; q++) {
         const ang = q * 2.39996 + t * 1.8;
@@ -1235,70 +1480,77 @@
         const qy = (ry + Math.sin(ang) * dist * 0.85) | 0;
         const qa = clamp((1 - dist / 24) * 210, 40, 220);
         setPixel(overlayBuf, qx, qy, 255, 232, 165, qa);
-        if (q % 3 === 0) setPixel(overlayBuf, qx + 1, qy, 255, 200, 120, qa * 0.6);
       }
       addQuantumLight((rx / W) * LW, (ry / H) * LH, 24.0, 255, 208, 132, t, 9.4, true);
     }
 
-    // 7. Ngọc châu & ánh đèn lấp lánh dịu nhẹ trên vòng hoa trần nhà khi phòng đã ấm dần
-    const ceilGlow = clamp((litCount / NB) * 0.7 + fireLevel * 0.4, 0, 1);
-    if (ceilGlow > 0.1) {
-      for (let i = 0; i < CEIL_PEARLS.length; i++) {
-        const cp = CEIL_PEARLS[i];
-        const tw = 0.6 + 0.4 * Math.sin(t * 3.4 + i * 1.9);
-        if (i % 3 === 0) {
-          addQuantumLight((cp.x / W) * LW, (cp.y / H) * LH, 5.5, 95 * ceilGlow * tw, 76 * ceilGlow * tw, 46 * ceilGlow * tw, t, i * 0.5, false);
-        }
-        if (tw > 0.85) {
-          setPixel(overlayBuf, cp.x, cp.y, 255, 246, 220, 210 * ceilGlow);
-        }
-      }
-    }
-
-    // 8. Ngôi sao 5 cánh trên đỉnh cây thông
-    const starAge = t - MELODY.T_STAR;
+    // 8. VỤ NỔ ĐỈNH CÂY THÔNG + PHÁO HOA + CHỮ MERRY CHRISTMAS
     if (starAge >= 0 && STAR_SCREEN) {
       const sx = STAR_SCREEN[0], sy = STAR_SCREEN[1];
       const pop = smoothstep(0, 0.28, starAge);
-      const ro = 16.5 * (0.7 + 0.3 * pop), ri = 6.8 * (0.7 + 0.3 * pop);
+      const ro = 18.5 * (0.7 + 0.3 * pop), ri = 7.6 * (0.7 + 0.3 * pop);
       const sin36 = Math.sin(Math.PI / 5);
 
-      for (let dy = -20; dy <= 20; dy++) {
-        for (let dx = -20; dx <= 20; dx++) {
+      for (let dy = -24; dy <= 24; dy++) {
+        for (let dx = -24; dx <= 24; dx++) {
           const ang = Math.atan2(dx, -dy), sector = (2 * Math.PI) / 5;
           const a = Math.abs((((ang + Math.PI / 5) % sector + sector) % sector) - Math.PI / 5);
           const edge = (ro * ri * sin36) / (ro * Math.sin(a) + ri * Math.sin(Math.PI / 5 - a));
           const dist = Math.hypot(dx, dy), inside = clamp(edge - dist + 1.0, 0, 1);
-          const halo = Math.exp(-(dx * dx + dy * dy) / 110.0) * 0.85 * pop;
+          const halo = Math.exp(-(dx * dx + dy * dy) / 145.0) * 0.95 * pop;
           if (inside > 0.04 || halo > 0.04) {
             const core = clamp(1.2 - dist / ro, 0.2, 1.0);
-            const r = clamp(inside * (198 + 57 * core) + halo * 255, 0, 255);
-            const g = clamp(inside * (142 + 108 * core) + halo * 195, 0, 255);
-            const b = clamp(inside * (48 + 165 * core) + halo * 85, 0, 255);
+            const r = clamp(inside * (210 + 45 * core) + halo * 255, 0, 255);
+            const g = clamp(inside * (155 + 95 * core) + halo * 205, 0, 255);
+            const b = clamp(inside * (65 + 165 * core) + halo * 105, 0, 255);
             setPixel(overlayBuf, sx + dx, sy + dy, r, g, b, clamp((inside + halo) * 255, 0, 255));
           }
         }
       }
-      if (starAge < 0.95) {
-        const spFade = 1 - starAge / 0.95;
-        for (let k = 0; k < 12; k++) {
-          const ang = (k * Math.PI * 2) / 12 + 0.2;
-          const dist = 18 + starAge * (44 + (k % 3) * 18);
-          const px = (sx + Math.cos(ang) * dist) & ~1, py = (sy + Math.sin(ang) * dist * 0.7) & ~1;
-          const a = spFade * 240;
-          setPixel(overlayBuf, px, py, 255, 242, 180, a);
-          setPixel(overlayBuf, px - 2, py, 255, 225, 130, a * 0.65); setPixel(overlayBuf, px + 2, py, 255, 225, 130, a * 0.65);
-          setPixel(overlayBuf, px, py - 2, 255, 225, 130, a * 0.65); setPixel(overlayBuf, px, py + 2, 255, 225, 130, a * 0.65);
+
+      const flashDecay = Math.exp(-starAge * 2.0);
+      if (flashDecay > 0.03) {
+        for (let ray = 0; ray < 16; ray++) {
+          const rAng = (ray * Math.PI * 2) / 16 + starAge * 0.18;
+          const rLen = (75 + (ray % 3) * 45) * smoothstep(0, 0.25, starAge) * flashDecay;
+          const steps = Math.floor(rLen / 2);
+          for (let s = 4; s < steps; s++) {
+            const d = s * 2;
+            const px = (sx + Math.cos(rAng) * d) | 0;
+            const py = (sy + Math.sin(rAng) * d) | 0;
+            const ra = clamp((1 - d / rLen) * 240 * flashDecay, 0, 255);
+            setPixel(overlayBuf, px, py, 255, 236, 172, ra);
+            if (d < rLen * 0.5) setPixel(overlayBuf, px + 1, py, 255, 220, 140, ra * 0.65);
+          }
         }
       }
-      addQuantumLight((sx / W) * LW, (sy / H) * LH, 24, 245 * pop, 185 * pop, 88 * pop, t, 4.2, true);
+
+      for (let k = 0; k < FIREWORKS.length; k++) {
+        const fw = FIREWORKS[k];
+        if (starAge < fw.life) {
+          const pFade = clamp(1 - starAge / fw.life, 0, 1);
+          const drag = 1 - Math.exp(-starAge * 1.4);
+          const px = sx + fw.vx * drag * 0.85;
+          const py = sy + fw.vy * drag * 0.85 + 32 * starAge * starAge;
+          const a = pFade * pFade * 255;
+          drawRect(overlayBuf, px, py, fw.size * 2, fw.size * 2, fw.col[0], fw.col[1], fw.col[2]);
+          const tx = sx + fw.vx * (1 - Math.exp(-Math.max(0, starAge - 0.06) * 1.4)) * 0.85;
+          const ty = sy + fw.vy * (1 - Math.exp(-Math.max(0, starAge - 0.06) * 1.4)) * 0.85 + 32 * Math.max(0, starAge - 0.06) ** 2;
+          setPixel(overlayBuf, lerp(px, tx, 0.5), lerp(py, ty, 0.5), fw.col[0], fw.col[1], fw.col[2], a * 0.65);
+        }
+      }
+
+      const burstRad = 24 + Math.min(55, starAge * 65) * flashDecay;
+      addQuantumLight((sx / W) * LW, (sy / H) * LH, burstRad, 255 * (pop + flashDecay), 200 * (pop + flashDecay), 105 * (pop + flashDecay), t, 4.2, true);
+
+      drawMerryChristmas(starAge, t);
     }
 
     drawHudText(`bulbs ${String(litCount).padStart(2, "0")}/88 · fire ${fireLevel.toFixed(1)} · snow ${visibleSnow + 146}`, 10, 10);
   }
 
   // =========================================================================
-  // 6. WEBGL SHADER: TÔNG MẬT ONG ẤM ÁP, ĐỘ TƯƠNG PHẢN SÂU & LƯỚI SẮC NÉT
+  // 6. WEBGL SHADER
   // =========================================================================
   const canvas = document.getElementById("glcanvas");
   const gl = canvas.getContext("webgl", { alpha: false, antialias: false });
@@ -1335,6 +1587,8 @@
     uniform float uFireLevel;
     uniform float uFlicker;
     uniform float uStarGlow;
+    uniform float uStarAge;
+    uniform vec2 uStarUv;
 
     vec3 acesTone(vec3 x) {
       return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
@@ -1345,7 +1599,6 @@
       vec4 meta = texture2D(uMeta, uv);
       vec4 over = texture2D(uOverlay, uv);
 
-      // Tán xạ nhẹ bản đồ ánh sáng để ánh sáng loang mịn theo bề mặt
       vec2 lStep = vec2(1.0 / 128.0);
       vec3 lightMap = texture2D(uLightMap, uv).rgb * 0.52
                     + texture2D(uLightMap, uv + vec2(lStep.x, 0.0)).rgb * 0.12
@@ -1358,27 +1611,35 @@
       float moon = meta.b;
       float fireExpose = meta.a;
 
+      vec3 explodeLight = vec3(0.0);
+      if (uStarAge > 0.0) {
+        vec2 dv = uv - uStarUv;
+        float dist = length(dv);
+        float ang = atan(dv.y, dv.x);
+        float ringR = uStarAge * 1.15;
+        float shockRing = exp(-pow((dist - ringR) * 11.0, 2.0)) * exp(-uStarAge * 1.45);
+        float godRays = pow(max(0.0, cos(ang * 16.0 + uStarAge * 1.2)), 4.0) * exp(-dist * 1.4) * exp(-uStarAge * 1.6);
+        float roomFlash = exp(-uStarAge * 2.4) * 1.25;
+        explodeLight = vec3(1.45, 1.05, 0.48) * (shockRing * 1.35 + godRays * 0.95 + roomFlash * 0.55);
+      }
+
       vec3 col;
       if (surfType < 0.1) {
-        col = albedo;
+        col = albedo + explodeLight * 0.18;
       } else {
-        // Nền đêm cổ điển sâu lắng + ánh trăng khuyết bạc xanh dịu qua cửa sổ
         vec3 ambient = vec3(0.036, 0.030, 0.048) + moon * vec3(0.10, 0.16, 0.30);
-
-        // Ánh lửa mật ong – hổ phách ấm sâu, không làm bạc/cháy nền tường
         vec3 warmBounce = vec3(0.11, 0.065, 0.032) * uFireLevel;
         vec3 fireCol = vec3(1.26, 0.72, 0.28) * uFireLevel * uFlicker * fireExpose;
 
         float isFloor = 1.0 - smoothstep(0.05, 0.14, abs(surfType - 0.502));
-        vec3 sheen = isFloor * gloss * uFireLevel * uFlicker * vec3(1.38, 0.84, 0.34);
+        vec3 sheen = isFloor * gloss * uFireLevel * uFlicker * vec3(1.42, 0.86, 0.35);
 
-        float starDist = length(uv - vec2(0.44, 0.19));
-        float starRoom = exp(-starDist * starDist * 7.5) * uStarGlow;
-        vec3 starCol = vec3(1.06, 0.76, 0.32) * starRoom;
+        float starDist = length(uv - uStarUv);
+        float starRoom = exp(-starDist * starDist * 7.0) * uStarGlow;
+        vec3 starCol = vec3(1.12, 0.80, 0.34) * starRoom;
 
-        // Cân bằng ánh sáng từ 88 bóng & sóng lượng tử
-        vec3 totalLight = ambient + warmBounce + fireCol + sheen + starCol + lightMap * 0.98;
-        col = albedo * totalLight;
+        vec3 totalLight = ambient + warmBounce + fireCol + sheen + starCol + lightMap * 1.02 + explodeLight;
+        col = albedo * totalLight + explodeLight * 0.12;
       }
 
       return mix(col, over.rgb, over.a);
@@ -1445,6 +1706,9 @@
   const uFireLoc = gl.getUniformLocation(prog, "uFireLevel");
   const uFlickerLoc = gl.getUniformLocation(prog, "uFlicker");
   const uStarLoc = gl.getUniformLocation(prog, "uStarGlow");
+  const uStarAgeLoc = gl.getUniformLocation(prog, "uStarAge");
+  const uStarUvLoc = gl.getUniformLocation(prog, "uStarUv");
+  gl.uniform2f(uStarUvLoc, STAR_SCREEN ? STAR_SCREEN[0] / W : 0.42, STAR_SCREEN ? STAR_SCREEN[1] / H : 0.22);
 
   function resize() {
     const stage = document.getElementById("stage");
@@ -1467,6 +1731,7 @@
 
   function resetShow() {
     elapsed = 0;
+    starBurstPlayed = false;
     for (const n of MELODY.notes) n.played = false;
   }
 
@@ -1495,12 +1760,17 @@
           if (f) playTine(f);
         }
       }
+      if (!starBurstPlayed && elapsed >= MELODY.T_STAR) {
+        starBurstPlayed = true;
+        playStarExplosionChord();
+      }
     }
 
     const t = started ? elapsed : 0;
     const runnerPos = started ? computeRunner(t) : 0;
     const fireLevel = started ? computeFireLevel(t) : 0;
-    const starGlow = started && t >= MELODY.T_STAR ? smoothstep(0, 0.4, t - MELODY.T_STAR) : 0;
+    const starAge = started && t >= MELODY.T_STAR ? t - MELODY.T_STAR : -1.0;
+    const starGlow = starAge >= 0 ? smoothstep(0, 0.4, starAge) : 0;
     const flicker = 0.92 + 0.10 * Math.sin(t * 11.3) + 0.06 * Math.sin(t * 23.7);
 
     if (fireNoiseGain && audioCtx) fireNoiseGain.gain.setTargetAtTime(fireLevel * 0.11, audioCtx.currentTime, 0.08);
@@ -1518,6 +1788,7 @@
     gl.uniform1f(uFireLoc, fireLevel);
     gl.uniform1f(uFlickerLoc, flicker);
     gl.uniform1f(uStarLoc, starGlow);
+    gl.uniform1f(uStarAgeLoc, starAge);
 
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     requestAnimationFrame(loop);
