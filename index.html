@@ -194,12 +194,12 @@
 
   // =========================================================================
   // 3. WEB AUDIO API (Hộp nhạc + Lửa + Hợp âm nổ + Tiếng cười Santa "Ho! Ho! Ho!")
-  // =========================================================================
+  // ================================== =======================================
   let audioCtx = null, masterGain = null, fireNoiseGain = null, noiseBufferGlobal = null;
   let isMuted = false, starBurstPlayed = false, santaLaughed = false;
 
   function initAudio() {
-    if (!audioCtx) {
+    if (!audioCtx) {   
       const AC = window.AudioContext || window.webkitAudioContext;
       audioCtx = new AC();
       masterGain = audioCtx.createGain();
@@ -344,7 +344,7 @@
       }
     }
   }
-  
+
   // =========================================================================
   // 4. HỆ THỐNG 3D RAYTRACING CHUẨN (HỐC LÒ SƯỞI MỞ + ĐẦU HƯƠU 3D + MÈO TO 15%)
   // =========================================================================
