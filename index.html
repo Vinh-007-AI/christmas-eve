@@ -193,9 +193,10 @@
   }
 
   // =========================================================================
-  // 3. WEB AUDIO API (Hộp nhạc + Tiếng lửa + Hợp âm nổ đỉnh cây thông)
+  // 3. WEB AUDIO API (Hộp nhạc + Lửa + Hợp âm nổ + Tiếng cười Santa "Ho! Ho! Ho!")
   // =========================================================================
-  let audioCtx = null, masterGain = null, fireNoiseGain = null, isMuted = false, starBurstPlayed = false;
+  let audioCtx = null, masterGain = null, fireNoiseGain = null, noiseBufferGlobal = null;
+  let isMuted = false, starBurstPlayed = false, santaLaughed = false;
 
   function initAudio() {
     if (!audioCtx) {
@@ -206,8 +207,8 @@
       masterGain.connect(audioCtx.destination);
 
       const bufSize = audioCtx.sampleRate * 2;
-      const noiseBuf = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
-      const data = noiseBuf.getChannelData(0);
+      noiseBufferGlobal = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+      const data = noiseBufferGlobal.getChannelData(0);
       let lastOut = 0;
       for (let i = 0; i < bufSize; i++) {
         const white = Math.random() * 2 - 1;
@@ -216,7 +217,7 @@
         data[i] = lastOut * 2.4 + crackle;
       }
       const noiseSrc = audioCtx.createBufferSource();
-      noiseSrc.buffer = noiseBuf;
+      noiseSrc.buffer = noiseBufferGlobal;
       noiseSrc.loop = true;
 
       const filter = audioCtx.createBiquadFilter();
@@ -268,11 +269,87 @@
     });
   }
 
+  // Tổng hợp tiếng cười trầm ấm, tròn tiếng "Ho! Ho! Ho!" của ông già Noel
+  function playSantaLaugh() {
+    if (!audioCtx || isMuted) return;
+    const now = audioCtx.currentTime;
+
+    const laughBus = audioCtx.createGain();
+    laughBus.gain.value = 0.36;
+
+    const lp = audioCtx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 760;
+    lp.Q.value = 0.7;
+
+    const delay = audioCtx.createDelay();
+    delay.delayTime.value = 0.095;
+    const echoGain = audioCtx.createGain();
+    echoGain.gain.value = 0.18;
+
+    laughBus.connect(lp);
+    lp.connect(masterGain);
+    lp.connect(delay);
+    delay.connect(echoGain);
+    echoGain.connect(masterGain);
+
+    const bursts = [
+      { off: 0.00, dur: 0.24, f0: 152, fPeak: 172, fEnd: 132 },
+      { off: 0.33, dur: 0.24, f0: 162, fPeak: 184, fEnd: 138 },
+      { off: 0.67, dur: 0.44, f0: 172, fPeak: 192, fEnd: 118 }
+    ];
+
+    const harmonics = [
+      { mult: 1, amp: 1.00 },
+      { mult: 2, amp: 0.55 },
+      { mult: 3, amp: 0.42 }, // Tạo âm sắc nguyên âm "O" tự nhiên, không rè
+      { mult: 4, amp: 0.14 }
+    ];
+
+    for (let bi = 0; bi < bursts.length; bi++) {
+      const b = bursts[bi];
+      const t0 = now + b.off;
+
+      const env = audioCtx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(0.95, t0 + 0.035);
+      env.gain.setValueAtTime(0.86, t0 + b.dur * 0.45);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + b.dur);
+      env.connect(laughBus);
+
+      // Tạo độ rung nhẹ cho tiếng "Hooo!" cuối cùng
+      if (bi === 2) {
+        const lfo = audioCtx.createOscillator();
+        const lfoGain = audioCtx.createGain();
+        lfo.frequency.value = 6.2;
+        lfoGain.gain.value = 0.14;
+        lfo.connect(lfoGain);
+        lfoGain.connect(env.gain);
+        lfo.start(t0);
+        lfo.stop(t0 + b.dur + 0.03);
+      }
+
+      for (const h of harmonics) {
+        const osc = audioCtx.createOscillator();
+        const hg = audioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(b.f0 * h.mult, t0);
+        osc.frequency.linearRampToValueAtTime(b.fPeak * h.mult, t0 + 0.06);
+        osc.frequency.exponentialRampToValueAtTime(b.fEnd * h.mult, t0 + b.dur);
+        hg.gain.value = h.amp;
+        osc.connect(hg);
+        hg.connect(env);
+        osc.start(t0);
+        osc.stop(t0 + b.dur + 0.03);
+      }
+    }
+  }
+  
   // =========================================================================
-  // 4. HỆ THỐNG 3D RAYTRACING CHUẨN (HỐC LÒ SƯỞI MỞ + ĐẦU HƯƠU 3D CÓ SỪNG)
+  // 4. HỆ THỐNG 3D RAYTRACING CHUẨN (HỐC LÒ SƯỞI MỞ + ĐẦU HƯƠU 3D + MÈO TO 15%)
   // =========================================================================
   const albedoBuf   = new Uint8Array(W * H * 4);
-  const metaBuf     = new Uint8Array(W * H * 4); // R: surfType, G: gloss, B: moon, A: fireExpose
+  const metaBuf     = new Uint8Array(W * H * 4);
   const overlayBuf  = new Uint8Array(W * H * 4);
   const overlay32   = new Uint32Array(overlayBuf.buffer);
   const lightBuf    = new Uint8Array(LW * LH * 4);
@@ -287,8 +364,8 @@
   const Z_BACK = 1.92;
   const Y_CEIL = 1.94;
 
-  const CHIM_X = X_LEFT + 0.14; // -0.50
-  const FB_X_BACK = X_LEFT - 0.10; // -0.74
+  const CHIM_X = X_LEFT + 0.14;
+  const FB_X_BACK = X_LEFT - 0.10;
   const FB_Z0 = 0.64, FB_Z1 = 1.34;
   const FB_Y0 = 0.07, FB_Y1 = 0.68;
 
@@ -334,7 +411,6 @@
     };
   }
 
-  // Yêu cầu (dx, dy, dz) đã được chuẩn hóa đơn vị
   function rayCylinderY(ox, oy, oz, dx, dy, dz, cx, y0, y1, cz, rad) {
     const rx = ox - cx, rz = oz - cz;
     const a = dx * dx + dz * dz;
@@ -492,10 +568,9 @@
     }
   }
 
-  // Tâm lửa & củi nằm ngay chính giữa tầm nhìn hốc lò sưởi
   const FIRE_3D = { x: -0.60, y: 0.24, z: 1.04 };
   const FIRE_SCREEN = project3D(FIRE_3D.x, FIRE_3D.y, FIRE_3D.z);
-  const LANTERN_3D = { x: -0.43, y: 0.14, z: 0.28 }; // Đặt cạnh bệ đá lò sưởi, không bị hộp quà che!
+  const LANTERN_3D = { x: -0.43, y: 0.14, z: 0.28 };
   const LANTERN_SCREEN = project3D(LANTERN_3D.x, LANTERN_3D.y, LANTERN_3D.z);
   const TREE_TOP_3D = { x: -0.02, y: 1.66, z: 1.48 };
   const STAR_SCREEN = project3D(TREE_TOP_3D.x, TREE_TOP_3D.y, TREE_TOP_3D.z);
@@ -542,13 +617,11 @@
     { cx: 0.65,  cy: 0.028, cz: -0.16, r: 0.028, c: [66, 178, 92] }
   ];
 
-  // Các bộ phận hình học 3D của tượng Đầu Con Hươu nhô ra ngoài tường lò sưởi
   const DEER_CAPS = [
     { id: "neck",  a: [-0.47, 1.14, 1.00], b: [-0.33, 1.32, 0.97], r: 0.066 },
     { id: "snout", a: [-0.30, 1.34, 0.96], b: [-0.21, 1.29, 0.92], r: 0.036 },
     { id: "earL",  a: [-0.34, 1.38, 1.02], b: [-0.36, 1.47, 1.11], r: 0.020 },
     { id: "earR",  a: [-0.33, 1.38, 0.92], b: [-0.34, 1.47, 0.83], r: 0.020 },
-    // Cặp sừng hươu 3D phân nhiều nhánh đối xứng!
     { id: "ant1",  a: [-0.33, 1.40, 0.94], b: [-0.28, 1.54, 0.86], r: 0.013 },
     { id: "ant2",  a: [-0.28, 1.54, 0.86], b: [-0.30, 1.69, 0.88], r: 0.010 },
     { id: "ant3",  a: [-0.31, 1.46, 0.91], b: [-0.21, 1.52, 0.86], r: 0.009 },
@@ -580,17 +653,14 @@
         let bestT = 1e9, hit = "back", hitNormal = [0, 0, -1], inFirebox = 0;
         let hitObj = null, hitLocal = null;
 
-        // 1. Sàn gỗ
         if (rdy < -0.001) {
           const t = (0 - CAM.y) / rdy;
           if (t > 0 && t < bestT) { bestT = t; hit = "floor"; hitNormal = [0, 1, 0]; }
         }
-        // 2. Trần nhà
         if (rdy > 0.001) {
           const t = (Y_CEIL - CAM.y) / rdy;
           if (t > 0 && t < bestT) { bestT = t; hit = "ceil"; hitNormal = [0, -1, 0]; }
         }
-        // 3. Tường gạch trái + Khối ống khói nhô ra 3D + Hốc lò sưởi lõm MỞ THÔNG
         if (rdx < -0.001) {
           const tChim = (CHIM_X - CAM.x) / rdx;
           const cyP = CAM.y + rdy * tChim, czP = CAM.z + rdz * tChim;
@@ -598,7 +668,6 @@
           if (tChim > 0 && czP >= 0.48 && czP <= 1.48 && cyP >= 0 && cyP <= Y_CEIL) {
             hitChim = true;
             if (cyP >= FB_Y0 && cyP <= FB_Y1 && czP >= FB_Z0 && czP <= FB_Z1) {
-              // Tia lọt vào trong hốc lò sưởi!
               let tIn = 1e9, iFace = "", iN = [1, 0, 0];
               const tB = (FB_X_BACK - CAM.x) / rdx;
               if (tB > tChim && tB < tIn) { tIn = tB; iFace = "fb_back"; iN = [1, 0, 0]; }
@@ -619,19 +688,16 @@
               if (tChim < bestT) { bestT = tChim; hit = "chimney"; hitNormal = [1, 0, 0]; inFirebox = 0; }
             }
           }
-          // CHỈ kiểm tra tường X_LEFT nếu tia KHÔNG rơi vào mặt ống khói/hốc lò sưởi!
           if (!hitChim) {
             const tLeft = (X_LEFT - CAM.x) / rdx;
             if (tLeft > 0 && tLeft < bestT) { bestT = tLeft; hit = "left"; hitNormal = [1, 0, 0]; inFirebox = 0; }
           }
         }
-        // 4. Tường sau
         {
           const t = (Z_BACK - CAM.z) / rdz;
           if (t > 0 && t < bestT) { bestT = t; hit = "back"; hitNormal = [0, 0, -1]; inFirebox = 0; }
         }
 
-        // 5. Các khối kiến trúc 3D (chú ý chimSide chỉ lấy phần trụ gạch gần z=0.48..0.64 để KHÔNG che hốc lò!)
         const archBoxes = [
           { id: "chimSide", b: [X_LEFT, 0.0, 0.48, CHIM_X, Y_CEIL, FB_Z0] },
           { id: "hearth",   b: [X_LEFT, 0.0, 0.42, CHIM_X + 0.16, 0.07, 1.56] },
@@ -653,7 +719,6 @@
           }
         }
 
-        // 6. Củi 3D xếp chéo BÊN TRONG hốc lò sưởi!
         if (inFirebox) {
           const logs = [
             { cx: -0.60, cy: 0.12, cz: 0.98, hx: 0.046, hy: 0.044, hz: 0.19, yaw: 0.14 },
@@ -668,7 +733,6 @@
           }
         }
 
-        // 7. Tượng ĐẦU HƯƠU 3D THẬT nhô ra khỏi tường (Hộp sọ + Cổ + Mõm + Mũi + Mắt + Sừng phân nhánh!)
         if (u < 0.42 && v < 0.46) {
           const headRes = rayEllipsoid(CAM.x, CAM.y, CAM.z, rdx, rdy, rdz, -0.32, 1.35, 0.97, 0.068, 0.060, 0.052);
           if (headRes && headRes.t < bestT) { bestT = headRes.t; hit = "deerFur"; hitNormal = headRes.n; inFirebox = 0; }
@@ -698,7 +762,6 @@
           }
         }
 
-        // 8. Ghế bành 3D xoay góc (-14°)
         if (u > 0.44 && u < 0.88 && v > 0.34 && v < 0.72) {
           const chairParts = [
             { id: "chBack",  cx: 0,    cy: 0.44, cz: 0.24,  hx: 0.32, hy: 0.36, hz: 0.08 },
@@ -722,7 +785,6 @@
           }
         }
 
-        // 9. Bàn trà tròn 3D + Đĩa + Cốc cacao + Bánh quy
         if (u > 0.68 && v > 0.42 && v < 0.80) {
           const cyls = [
             { id: "tblTop",    cx: tblC.x, y0: 0.38, y1: 0.42, cz: tblC.z, r: 0.23 },
@@ -740,7 +802,6 @@
           }
         }
 
-        // 10. Đèn lồng đồng đặt bên cạnh bệ đá lò sưởi (rõ nét, không bị che)
         if (u < 0.30 && v > 0.48 && v < 0.80) {
           const lantParts = [
             { id: "lantBase", cx: LANTERN_3D.x, y0: 0.00, y1: 0.04, cz: LANTERN_3D.z, r: 0.078 },
@@ -755,7 +816,6 @@
           }
         }
 
-        // 11. Hộp quà 3D & Trái châu thủy tinh trên sàn
         if (v > 0.46) {
           for (let gi = 0; gi < GIFTS_3D.length; gi++) {
             const gf = GIFTS_3D[gi];
@@ -861,7 +921,6 @@
           r = (92 + stone * 22) * shade; g = (82 + stone * 18) * shade; b = (72 + stone * 16) * shade;
           fireExpose = 1.0;
         } else if (hit === "plaque") {
-          // Tấm khiên gỗ gụ viền đồng thau gắn trên tường gạch
           const uP = (wz - 0.99) / 0.25;
           const vP = (wy - 1.28) / 0.28;
           const shieldD = (uP * uP) + (vP > 0 ? vP * vP : Math.abs(vP) * 0.72);
@@ -872,20 +931,18 @@
             const bn = hash2(col, row);
             r = 136 + bn * 30; g = 74 + bn * 20; b = 52 + bn * 14;
           } else if (shieldD > 0.86) {
-            r = 204; g = 162; b = 68; gloss = 120; // Viền đồng thau
+            r = 204; g = 162; b = 68; gloss = 120;
           } else {
             const grain = vnoise(wz * 42, wy * 16) * 16;
             r = 68 + grain; g = 34 + grain * 0.6; b = 22 + grain * 0.4;
           }
           fireExpose = clamp(fireExpose * 1.22, 0.28, 1.0);
         } else if (hit === "deerFur" || hit === "deerNeck" || hit === "deerEar") {
-          // Chiếu sáng khối 3D trực tiếp theo pháp tuyến (lửa hắt từ dưới + ánh phòng từ trước)
           const diff = clamp(hitNormal[0] * 0.55 - hitNormal[1] * 0.25 - hitNormal[2] * 0.45 + 0.65, 0.28, 1.35);
           const fur = (hash2(Math.floor(wx * 140), Math.floor(wy * 140 + wz * 140)) - 0.5) * 14;
-          // Lông cổ màu trắng kem đặc trưng của hươu đực (ở mặt trước cổ)
           const isCreamPatch = hit === "deerNeck" && hitNormal[0] > 0.35 && hitObj.u < 0.72;
           if (hit === "deerEar" && hitNormal[2] < -0.2) {
-            r = (212 + fur) * diff; g = (158 + fur) * diff; b = (132 + fur) * diff; // Lòng tai hồng ấm
+            r = (212 + fur) * diff; g = (158 + fur) * diff; b = (132 + fur) * diff;
           } else if (isCreamPatch) {
             r = (226 + fur) * diff; g = (206 + fur) * diff; b = (176 + fur) * diff;
           } else {
@@ -1086,7 +1143,7 @@
       }
     }
 
-    // --- BƯỚC B: Chi tiết 3D Depth-Tested (Nến, Tất, Cây thông, Mèo mướp sắc nét) ---
+    // --- BƯỚC B: Chi tiết 3D Depth-Tested (Nến, Tất, Cây thông, MÈO TO THÊM 15%) ---
 
     // 1. Chân nến đồng thau hai bên bệ lò sưởi
     for (const cz of [0.54, 1.44]) {
@@ -1157,13 +1214,14 @@
       }
     }
 
-    // 4. CHÚ MÈO MƯỚP XÁM NÂU CUỘN TRÒN NGỦ TRÊN THẢM
+    // 4. CHÚ MÈO MƯỚP XÁM NÂU CUỘN TRÒN NGỦ TRÊN THẢM (TO THÊM 15%)
     const cat = project3D(0.26, 0.05, 0.42);
     if (cat) {
       const cx = cat[0], cy = cat[1];
-      for (let y = Math.floor(cy - 18); y <= Math.ceil(cy + 26); y++) {
-        for (let x = Math.floor(cx - 46); x <= Math.ceil(cx + 50); x++) {
-          const d2 = ((x - (cx + 4)) / 46) ** 2 + ((y - (cy + 12)) / 18) ** 2;
+      const sc = 1.15; // Tỷ lệ phóng to 15%
+      for (let y = Math.floor(cy - 22); y <= Math.ceil(cy + 30); y++) {
+        for (let x = Math.floor(cx - 54); x <= Math.ceil(cx + 58); x++) {
+          const d2 = ((x - (cx + 4.5)) / (46 * sc)) ** 2 + ((y - (cy + 14)) / (18 * sc)) ** 2;
           if (d2 < 1 && x >= 0 && x < W && y >= 0 && y < H) {
             const idx = (y * W + x) * 4;
             const a = Math.pow(1 - d2, 1.6) * 0.52;
@@ -1171,47 +1229,52 @@
           }
         }
       }
-      drawEllipse(albedoBuf, cx + 5, cy + 1, 41, 21, 0, 0, 0, [250, 15, 105, 225], (x, y, nx, ny) => {
+      // Thân mèo (+15%)
+      drawEllipse(albedoBuf, cx + 6, cy + 1, 41 * sc, 21 * sc, 0, 0, 0, [250, 15, 105, 225], (x, y, nx, ny) => {
         const stripe = Math.sin((nx * 5.2 + ny * 2.2) * Math.PI) > 0.28 ? -38 : 0;
         const belly = ny > 0.42 ? 22 : 0;
         const sh = 1.06 - ny * 0.24 - nx * 0.08;
         const fur = (hash2(x, y) - 0.5) * 12;
         return [(178 + stripe + belly + fur) * sh, (154 + stripe + belly + fur) * sh, (130 + stripe + belly + fur) * sh];
       });
-      drawEllipse(albedoBuf, cx + 8, cy + 17, 26, 6.5, 0, 0, 0, [250, 15, 105, 225], (x, y, nx, ny) => {
+      // Đuôi mèo (+15%)
+      drawEllipse(albedoBuf, cx + 9, cy + 20, 26 * sc, 6.5 * sc, 0, 0, 0, [250, 15, 105, 225], (x, y, nx, ny) => {
         if (nx > 0.65) return [236, 228, 214];
         const band = Math.sin(nx * 12) > 0.2 ? -34 : 0;
         return [168 + band, 144 + band, 120 + band];
       });
-      drawEllipse(albedoBuf, cx - 25, cy + 2, 19, 16, 0, 0, 0, [250, 15, 105, 230], (x, y, nx, ny) => {
+      // Đầu mèo (+15%)
+      drawEllipse(albedoBuf, cx - 29, cy + 2, 19 * sc, 16 * sc, 0, 0, 0, [250, 15, 105, 230], (x, y, nx, ny) => {
         const fur = (hash2(x, y) - 0.5) * 10;
         const muzzle = ny > 0.30 && Math.abs(nx) < 0.48 ? 22 : 0;
         const forehead = ny < -0.30 && Math.abs(nx) < 0.38 && Math.abs(((nx * 11) % 2)) < 0.65 ? -32 : 0;
         const sh = 1.08 - ny * 0.16;
         return [(182 + muzzle + forehead + fur) * sh, (158 + muzzle + forehead + fur) * sh, (134 + muzzle + forehead + fur) * sh];
       });
-      for (let ty = 0; ty < 12; ty++) {
-        const w = Math.max(1, 9 - ty * 0.78);
-        drawRect(albedoBuf, cx - 39 + ty * 0.35, cy - 17 + ty, w, 1, 164, 140, 118, [250, 15, 105, 230]);
-        if (ty > 2 && w > 3) drawRect(albedoBuf, cx - 37 + ty * 0.35, cy - 17 + ty, w - 3, 1, 216, 154, 160, [250, 15, 105, 230]);
-        drawRect(albedoBuf, cx - 19 + ty * 0.35, cy - 17 + ty, w, 1, 164, 140, 118, [250, 15, 105, 230]);
-        if (ty > 2 && w > 3) drawRect(albedoBuf, cx - 17 + ty * 0.35, cy - 17 + ty, w - 3, 1, 216, 154, 160, [250, 15, 105, 230]);
+      // Tai mèo (+15%)
+      for (let ty = 0; ty < 14; ty++) {
+        const w = Math.max(1, 10.5 - ty * 0.78);
+        drawRect(albedoBuf, cx - 45 + ty * 0.35, cy - 19 + ty, w, 1, 164, 140, 118, [250, 15, 105, 230]);
+        if (ty > 2 && w > 3.5) drawRect(albedoBuf, cx - 43 + ty * 0.35, cy - 19 + ty, w - 3.5, 1, 216, 154, 160, [250, 15, 105, 230]);
+        drawRect(albedoBuf, cx - 22 + ty * 0.35, cy - 19 + ty, w, 1, 164, 140, 118, [250, 15, 105, 230]);
+        if (ty > 2 && w > 3.5) drawRect(albedoBuf, cx - 20 + ty * 0.35, cy - 19 + ty, w - 3.5, 1, 216, 154, 160, [250, 15, 105, 230]);
       }
-      for (let ex = -3; ex <= 3; ex++) {
-        const ey = Math.round((ex * ex) * 0.18);
-        drawRect(albedoBuf, cx - 32 + ex, cy + 2 + ey, 1.5, 2, 54, 42, 38);
-        drawRect(albedoBuf, cx - 18 + ex, cy + 2 + ey, 1.5, 2, 54, 42, 38);
+      // Mắt nhắm, má hồng & mũi (+15%)
+      for (let ex = -4; ex <= 4; ex++) {
+        const ey = Math.round((ex * ex) * 0.16);
+        drawRect(albedoBuf, cx - 37 + ex, cy + 2 + ey, 1.8, 2.2, 54, 42, 38);
+        drawRect(albedoBuf, cx - 21 + ex, cy + 2 + ey, 1.8, 2.2, 54, 42, 38);
       }
-      drawEllipse(albedoBuf, cx - 35, cy + 7, 3.5, 2.0, 224, 144, 154);
-      drawEllipse(albedoBuf, cx - 15, cy + 7, 3.5, 2.0, 224, 144, 154);
-      drawRect(albedoBuf, cx - 26, cy + 6, 3, 2, 214, 118, 128);
+      drawEllipse(albedoBuf, cx - 40, cy + 8, 4.0, 2.3, 224, 144, 154);
+      drawEllipse(albedoBuf, cx - 18, cy + 8, 4.0, 2.3, 224, 144, 154);
+      drawRect(albedoBuf, cx - 30, cy + 7, 3.5, 2.3, 214, 118, 128);
     }
   }
 
   buildRoomScene();
 
   // =========================================================================
-  // 5. HIỆU ỨNG ĐỘNG: SÓNG LƯỢNG TỬ, LỬA CHÁY TRONG LÒ, VỤ NỔ & MERRY CHRISTMAS
+  // 5. HIỆU ỨNG ĐỘNG: SÓNG LƯỢNG TỬ, LỬA, PHÁO HOA, SANTA CƯỠI TUẦN LỘC & MERRY CHRISTMAS
   // =========================================================================
   const SNOW_COUNT = 165;
   const SNOW = Array.from({ length: SNOW_COUNT }, () => ({
@@ -1307,6 +1370,94 @@
     }
   }
 
+  // Ông già Noel cưỡi xe trượt tuyết & tuần lộc bay ngang bầu trời đêm ngoài cửa sổ
+  function drawSantaAndReindeer(starAge, t) {
+    if (starAge < 0.45 || starAge > 4.65) return;
+    const prog = (starAge - 0.45) / 4.2; // Bay trong 4.2 giây qua mặt trăng khuyết
+    const leadX = lerp(255, 452, prog);
+    const baseY = 148 - Math.sin(prog * Math.PI) * 14;
+
+    const putWin = (x, y, r, g, b, a = 255) => {
+      const ix = x | 0, iy = y | 0;
+      if (ix >= 0 && ix < W && iy >= 0 && iy < H && windowMask[iy * W + ix]) {
+        setPixel(overlayBuf, ix, iy, r, g, b, a);
+      }
+    };
+    const rectWin = (x0, y0, w, h, r, g, b, a = 255) => {
+      for (let yy = 0; yy < h; yy++) {
+        for (let xx = 0; xx < w; xx++) putWin(x0 + xx, y0 + yy, r, g, b, a);
+      }
+    };
+
+    const sleighX = leadX - 42;
+    const sleighY = baseY + Math.sin(t * 5.0) * 1.2;
+
+    // 1. Vệt bụi sao vàng kim lấp lánh phía sau xe trượt
+    for (let k = 0; k < 18; k++) {
+      const dx = -3 - k * 1.9;
+      const dy = Math.sin(t * 9 + k * 1.3) * 2.2 + k * 0.14;
+      const a = (1 - k / 18) * 225;
+      if (Math.sin(t * 14 + k * 2.7) > -0.2) {
+        putWin(sleighX + dx, sleighY + dy, 255, 232, 145, a);
+      }
+    }
+
+    // 2. Xe trượt tuyết vàng-đỏ & Ông già Noel ngồi bên trong
+    // Thanh trượt vàng cong
+    rectWin(sleighX - 1, sleighY + 3, 15, 2, 235, 192, 72);
+    putWin(sleighX + 14, sleighY + 2, 235, 192, 72);
+    putWin(sleighX + 15, sleighY + 1, 235, 192, 72);
+    // Thân xe đỏ viền vàng
+    rectWin(sleighX, sleighY - 2, 13, 5, 196, 36, 40);
+    rectWin(sleighX - 1, sleighY - 4, 3, 3, 182, 30, 36);
+    rectWin(sleighX, sleighY - 2, 13, 1, 242, 206, 86);
+    // Túi quà nâu phía sau
+    rectWin(sleighX + 1, sleighY - 6, 4, 4, 148, 92, 48);
+    // Ông già Noel (áo đỏ, râu trắng, mũ đỏ chóp trắng)
+    rectWin(sleighX + 6, sleighY - 6, 4, 4, 224, 42, 44);
+    rectWin(sleighX + 7, sleighY - 8, 3, 3, 255, 224, 198); // Mặt
+    rectWin(sleighX + 8, sleighY - 6, 3, 2, 250, 248, 244); // Râu trắng
+    rectWin(sleighX + 6, sleighY - 10, 4, 2, 224, 42, 44);  // Mũ đỏ
+    putWin(sleighX + 5, sleighY - 10, 255, 252, 248);       // Quả bông mũ
+
+    // 3. Dây cương vàng nối từ xe tới hai chú tuần lộc
+    for (let x = sleighX + 13; x <= leadX + 3; x += 2) {
+      const f = (x - (sleighX + 13)) / Math.max(1, leadX + 3 - (sleighX + 13));
+      const ry = lerp(sleighY - 2, baseY - 2, f);
+      putWin(x, ry, 235, 200, 95, 210);
+    }
+
+    // 4. Hai chú tuần lộc phi nước đại (chú dẫn đầu có mũi đỏ Rudolph phát sáng!)
+    const deerXs = [leadX - 18, leadX];
+    for (let d = 0; d < 2; d++) {
+      const dx = deerXs[d];
+      const gallop = Math.sin(t * 15.0 + d * 1.6);
+      const dy = baseY + gallop * 1.4;
+      // Thân & cổ tuần lộc
+      rectWin(dx - 5, dy - 2, 9, 4, 148, 96, 62);
+      rectWin(dx + 2, dy - 5, 3, 4, 158, 104, 68);
+      // Đầu & mõm
+      rectWin(dx + 3, dy - 6, 4, 3, 164, 110, 72);
+      // Gạc sừng nhỏ
+      putWin(dx + 3, dy - 8, 218, 196, 158);
+      putWin(dx + 2, dy - 9, 218, 196, 158);
+      putWin(dx + 4, dy - 9, 218, 196, 158);
+      // Chân phi trước/sau chuyển động theo pha gallop
+      const legF = gallop > 0 ? 1 : -1;
+      putWin(dx - 5 - legF, dy + 2, 128, 80, 50);
+      putWin(dx - 6 - legF, dy + 3, 128, 80, 50);
+      putWin(dx + 3 + legF, dy + 2, 128, 80, 50);
+      putWin(dx + 4 + legF, dy + 3, 128, 80, 50);
+
+      // Mũi đỏ Rudolph phát sáng ở chú tuần lộc dẫn đầu!
+      if (d === 1) {
+        putWin(dx + 7, dy - 5, 255, 50, 50, 255);
+        putWin(dx + 8, dy - 5, 255, 110, 100, 180);
+        putWin(dx + 7, dy - 6, 255, 110, 100, 180);
+      }
+    }
+  }
+
   function addQuantumLight(lx, ly, rad, r, g, b, t, phaseSeed, isActiveWave) {
     const maxR = isActiveWave ? rad * 1.45 : rad * 1.25;
     const x0 = Math.max(0, Math.floor(lx - maxR)), x1 = Math.min(LW - 1, Math.ceil(lx + maxR));
@@ -1362,12 +1513,12 @@
       }
     }
 
-    // 2. Chú mèo thở nhẹ & nhúc nhích đuôi
+    // 2. Chú mèo to (+15%) thở nhẹ & nhúc nhích đuôi
     const cat = project3D(0.26, 0.05, 0.42);
     if (cat) {
       if (Math.sin(t * 2.0) > 0.3) {
-        for (let dx = -22; dx <= 24; dx++) {
-          const px = (cat[0] + dx) | 0, py = (cat[1] - 19 + dx * dx * 0.012) | 0;
+        for (let dx = -25; dx <= 28; dx++) {
+          const px = (cat[0] + dx) | 0, py = (cat[1] - 22 + dx * dx * 0.010) | 0;
           if (px >= 0 && px < W && py >= 1 && py < H) {
             const src = ((py + 2) * W + px) * 4;
             setPixel(overlayBuf, px, py, albedoBuf[src], albedoBuf[src + 1], albedoBuf[src + 2], 220);
@@ -1375,7 +1526,7 @@
         }
       }
       if (Math.sin(t * 1.4) > 0.65) {
-        drawEllipse(overlayBuf, cat[0] + 30, cat[1] + 15, 5, 3, 236, 228, 214);
+        drawEllipse(overlayBuf, cat[0] + 34, cat[1] + 17, 5.8, 3.5, 236, 228, 214);
       }
     }
 
@@ -1392,7 +1543,7 @@
       }
     }
 
-    // 4. Đèn lồng đồng bên cạnh lò sưởi luôn tỏa ánh ấm nhẹ
+    // 4. Đèn lồng đồng bên cạnh lò sưởi
     if (LANTERN_SCREEN) {
       const lx = LANTERN_SCREEN[0], ly = LANTERN_SCREEN[1];
       const pulse = 0.90 + 0.10 * Math.sin(t * 6.4);
@@ -1412,7 +1563,7 @@
       }
     }
 
-    // 6. Ngọn lửa bùng cháy rực rỡ BÊN TRONG hốc lò sưởi 3D + tàn lửa bay lên
+    // 6. Ngọn lửa bùng cháy BÊN TRONG hốc lò sưởi 3D
     if (fireLevel > 0.01 && FIRE_SCREEN) {
       const fx = FIRE_SCREEN[0], fy = FIRE_SCREEN[1] + 12;
       const fh = 48 * Math.min(1.22, fireLevel);
@@ -1436,7 +1587,6 @@
           }
         }
       }
-      // Tàn lửa đỏ cam bay nhẹ bên trong hốc lò sưởi
       for (let sp = 0; sp < 7; sp++) {
         const age = ((t * 0.9 + sp * 0.14) % 1);
         const sx = (fx + Math.sin(age * 9 + sp * 2.1) * 10) | 0;
@@ -1484,7 +1634,7 @@
       addQuantumLight((rx / W) * LW, (ry / H) * LH, 24.0, 255, 208, 132, t, 9.4, true);
     }
 
-    // 8. VỤ NỔ ĐỈNH CÂY THÔNG + PHÁO HOA + CHỮ MERRY CHRISTMAS
+    // 8. VỤ NỔ ĐỈNH CÂY THÔNG + PHÁO HOA + SANTA CƯỠI TUẦN LỘC + CHỮ MERRY CHRISTMAS
     if (starAge >= 0 && STAR_SCREEN) {
       const sx = STAR_SCREEN[0], sy = STAR_SCREEN[1];
       const pop = smoothstep(0, 0.28, starAge);
@@ -1542,6 +1692,9 @@
 
       const burstRad = 24 + Math.min(55, starAge * 65) * flashDecay;
       addQuantumLight((sx / W) * LW, (sy / H) * LH, burstRad, 255 * (pop + flashDecay), 200 * (pop + flashDecay), 105 * (pop + flashDecay), t, 4.2, true);
+
+      // Ông già Noel cưỡi tuần lộc bay ngang bầu trời ngoài cửa sổ!
+      drawSantaAndReindeer(starAge, t);
 
       drawMerryChristmas(starAge, t);
     }
@@ -1732,6 +1885,7 @@
   function resetShow() {
     elapsed = 0;
     starBurstPlayed = false;
+    santaLaughed = false;
     for (const n of MELODY.notes) n.played = false;
   }
 
@@ -1763,6 +1917,10 @@
       if (!starBurstPlayed && elapsed >= MELODY.T_STAR) {
         starBurstPlayed = true;
         playStarExplosionChord();
+      }
+      if (!santaLaughed && elapsed >= MELODY.T_STAR + 0.65) {
+        santaLaughed = true;
+        playSantaLaugh();
       }
     }
 
